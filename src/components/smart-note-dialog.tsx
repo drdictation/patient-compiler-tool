@@ -48,7 +48,7 @@ import {
 import { prepareSmartNoteGeneration, generateClinicalDocuments, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
 import { CONSULT_NOTE_MODEL, CONSULT_LETTER_MODEL } from '@/lib/model-config';
 import { toast } from 'sonner';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { getMelbourneDate } from '@/lib/date-time';
 import ReactMarkdown from 'react-markdown';
 import { requestScreenWakeLock, releaseScreenWakeLock } from '@/lib/audio/wake-lock';
@@ -111,6 +111,7 @@ export function SmartNoteDialog({
     const [, setIsExtractingTasks] = useState(false);
     const isMountedRef = useRef(true);
     const router = useRouter();
+    const pathname = usePathname();
 
     // Input mode
     const [inputMode, setInputMode] = useState<InputMode>('paste');
@@ -601,14 +602,15 @@ export function SmartNoteDialog({
                         onGenerated(patientId, collected);
                     }
 
-                    // Skip 1.5s auto-close when there are errors, validation warnings, or risky phrases
-                    if (errors.length === 0 && !hasWarnings) {
-                        setTimeout(() => {
-                            if (isMountedRef.current) {
-                                handleOpenChange(false);
-                            }
+                    if (errors.length === 0) {
+                        if (isMountedRef.current) {
+                            handleOpenChange(false);
+                        }
+                        if (pathname?.startsWith('/patient/')) {
+                            router.push('/');
+                        } else {
                             router.refresh();
-                        }, 1500);
+                        }
                     } else {
                         router.refresh();
                     }
@@ -760,6 +762,16 @@ export function SmartNoteDialog({
         generationState.patientSummary !== 'idle' ||
         generationState.tasks !== 'idle';
 
+    const activeMoreCount =
+        (templateType !== 'general' ? 1 : 0) +
+        (isComplex ? 1 : 0) +
+        (generatePatientSummary ? 1 : 0) +
+        (extractTasksRequested ? 1 : 0) +
+        (!generateNote ? 1 : 0) +
+        (!generateLetter ? 1 : 0);
+
+    const showFooter = inputMode === 'paste' || transcript.trim().length > 0 || hasGenerationActivity;
+
     const triggerButton = mode === 'quick-record' ? (
         asMobileButton ? (
             <Button variant="ghost" size="sm" className="flex-col h-auto py-2 px-3 gap-1 text-rose-600 hover:text-rose-700 hover:bg-rose-50/50">
@@ -806,335 +818,326 @@ export function SmartNoteDialog({
                 </DialogTrigger>
             )}
             <DialogContent className="sm:max-w-[96vw] xl:max-w-[1440px] h-[92vh] flex flex-col p-4 gap-3 overflow-hidden">
-                {/* Compact Header */}
-                <DialogHeader className="pb-1 border-b border-slate-100 flex-shrink-0">
-                    <DialogTitle className="flex items-center justify-between gap-2 text-base">
-                        <div className="flex items-center gap-2 min-w-0">
+                {/* Single Consolidated Top Bar */}
+                <DialogHeader className="pb-2.5 border-b border-slate-100 flex-shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+                        <DialogTitle className="flex items-center gap-2 min-w-0 text-base">
                             {mode === 'quick-record' || inputMode === 'record' ? (
-                                <div className={`p-1 rounded-lg ${isRecording ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'}`}>
+                                <div className={`p-1.5 rounded-lg flex-shrink-0 ${isRecording ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'}`}>
                                     <Mic className={`h-4 w-4 ${isRecording ? 'animate-pulse' : ''}`} />
                                 </div>
                             ) : (
-                                <Sparkles className="h-4 w-4 text-amber-500" />
+                                <Sparkles className="h-4 w-4 text-amber-500 flex-shrink-0" />
                             )}
                             <span className="font-semibold text-slate-900 truncate">{patientName}</span>
-                            <span className="text-xs font-medium text-slate-500 hidden sm:inline">
-                                • {noteType === 'new_consult' ? 'New Consult' : 'Review Consult'}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2 pr-6">
                             {isRecording && (
-                                <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 text-red-700 border border-red-200">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 text-red-700 border border-red-200 flex-shrink-0">
                                     <span className="w-2 h-2 bg-red-600 rounded-full animate-pulse" />
                                     Live {formatDuration(recordingDuration)}
                                 </span>
                             )}
                             {isTranscribing && transcribeProgress && (
-                                <span className="text-xs font-medium text-indigo-600 animate-pulse">
+                                <span className="text-xs font-medium text-indigo-600 animate-pulse flex-shrink-0">
                                     Transcribing {transcribeProgress.current}/{transcribeProgress.total}...
                                 </span>
                             )}
+                        </DialogTitle>
+
+                        {/* Right: Primary Recording CTA + Consult Type + More Popover */}
+                        <div className="flex items-center gap-2 flex-wrap">
+                            {inputMode === 'record' ? (
+                                <>
+                                    {!isRecording && !hasRecording && (
+                                        <Button
+                                            type="button"
+                                            onClick={startRecording}
+                                            size="sm"
+                                            className="h-9 px-3.5 gap-2 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold shadow-xs"
+                                        >
+                                            <Mic className="h-4 w-4" />
+                                            Start Recording
+                                        </Button>
+                                    )}
+
+                                    {isRecording && (
+                                        <Button
+                                            type="button"
+                                            onClick={stopRecording}
+                                            variant="destructive"
+                                            size="sm"
+                                            className="h-9 px-3.5 gap-2 font-semibold shadow-xs ring-2 ring-red-200"
+                                        >
+                                            <Square className="h-3.5 w-3.5 fill-white" />
+                                            Stop &amp; Generate ({formatDuration(recordingDuration)})
+                                        </Button>
+                                    )}
+
+                                    {!isRecording && hasRecording && (
+                                        <div className="flex items-center gap-1.5">
+                                            <Button
+                                                type="button"
+                                                onClick={startRecording}
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-8 px-2.5 gap-1.5 bg-white text-xs"
+                                                disabled={isTranscribing || isPreparing || isGeneratingClinical}
+                                            >
+                                                <Mic className="h-3.5 w-3.5" />
+                                                Re-record
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                onClick={transcribeAudio}
+                                                disabled={isTranscribing || audioSizeMB > MAX_TOTAL_MB}
+                                                size="sm"
+                                                className="h-8 px-3 gap-1.5 text-xs"
+                                            >
+                                                {isTranscribing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                                                {isTranscribing ? 'Transcribing...' : `Transcribe (${audioSizeMB.toFixed(1)} MB)`}
+                                            </Button>
+                                        </div>
+                                    )}
+                                </>
+                            ) : (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setInputMode('record')}
+                                    className="h-8 px-2.5 gap-1.5 bg-white text-xs text-rose-700 border-rose-200 hover:bg-rose-50"
+                                >
+                                    <Mic className="h-3.5 w-3.5" />
+                                    Switch to Record
+                                </Button>
+                            )}
+
+                            {/* Consult Type Segmented Pill */}
+                            <div className="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 border border-slate-200">
+                                <button
+                                    type="button"
+                                    onClick={() => handleConsultTypeChange('review_consult')}
+                                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
+                                        noteType === 'review_consult'
+                                            ? 'bg-white text-slate-900 shadow-2xs'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                >
+                                    Review
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleConsultTypeChange('new_consult')}
+                                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
+                                        noteType === 'new_consult'
+                                            ? 'bg-white text-slate-900 shadow-2xs'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                >
+                                    New
+                                </button>
+                            </div>
+
+                            <Popover>
+                                <PopoverTrigger asChild>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        className="h-8 px-2.5 gap-1.5 bg-white text-xs relative"
+                                    >
+                                        <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                                        <span>More</span>
+                                        {activeMoreCount > 0 && (
+                                            <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-semibold">
+                                                {activeMoreCount}
+                                            </span>
+                                        )}
+                                    </Button>
+                                </PopoverTrigger>
+                                <PopoverContent align="end" className="w-80 space-y-4 p-4">
+                                    <div className="space-y-2">
+                                        <Label className="text-xs font-semibold">Input Mode</Label>
+                                        <div className="grid grid-cols-2 gap-1.5">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant={inputMode === 'record' ? 'default' : 'outline'}
+                                                onClick={() => setInputMode('record')}
+                                                className="h-8 text-xs gap-1.5"
+                                            >
+                                                <Mic className="h-3.5 w-3.5" />
+                                                Record Audio
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant={inputMode === 'paste' ? 'default' : 'outline'}
+                                                onClick={() => setInputMode('paste')}
+                                                className="h-8 text-xs gap-1.5"
+                                            >
+                                                <FileText className="h-3.5 w-3.5" />
+                                                Paste Text
+                                            </Button>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <Label className="text-xs font-semibold">Template &amp; Letter Options</Label>
+                                        <Select
+                                            value={templateType}
+                                            onValueChange={(v) => setTemplateType(v as TemplateType)}
+                                            disabled={!generateLetter}
+                                        >
+                                            <SelectTrigger className="h-8 text-xs">
+                                                <SelectValue placeholder="Template" />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                <SelectItem value="general">General GI</SelectItem>
+                                                <SelectItem value="ibd">IBD</SelectItem>
+                                                <SelectItem value="functional">Functional GI</SelectItem>
+                                                {letterType === 'new' && (
+                                                    <>
+                                                        <SelectItem value="oesophageal">Oesophageal</SelectItem>
+                                                        <SelectItem value="eoe">EoE</SelectItem>
+                                                    </>
+                                                )}
+                                            </SelectContent>
+                                        </Select>
+
+                                        <div className="flex items-center justify-between pt-1">
+                                            <Label htmlFor="more-detailed" className="text-xs font-normal flex items-center gap-1.5 cursor-pointer">
+                                                <Sparkles className="h-3.5 w-3.5 text-purple-600" />
+                                                <span>Detailed letter</span>
+                                            </Label>
+                                            <Switch
+                                                id="more-detailed"
+                                                checked={isComplex}
+                                                onCheckedChange={setIsComplex}
+                                                disabled={!generateLetter}
+                                            />
+                                        </div>
+
+                                        <div className="flex items-center justify-between">
+                                            <Label htmlFor="more-patient-summary" className="text-xs font-normal flex items-center gap-1.5 cursor-pointer">
+                                                <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                                                <span>Patient summary</span>
+                                            </Label>
+                                            <Switch
+                                                id="more-patient-summary"
+                                                checked={generatePatientSummary}
+                                                onCheckedChange={setGeneratePatientSummary}
+                                                disabled={isPreparing || isGeneratingClinical || isTranscribing}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <Label className="text-xs font-semibold">Outputs</Label>
+                                        <div className="flex flex-col gap-2 text-xs">
+                                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={generateNote}
+                                                    onChange={e => setGenerateNote(e.target.checked)}
+                                                    className="accent-blue-600"
+                                                />
+                                                <FileText className="h-3.5 w-3.5 text-blue-600" />
+                                                <span>Consult note</span>
+                                            </label>
+                                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={generateLetter}
+                                                    onChange={e => setGenerateLetter(e.target.checked)}
+                                                    className="accent-purple-600"
+                                                />
+                                                <Mail className="h-3.5 w-3.5 text-purple-600" />
+                                                <span>Referrer letter</span>
+                                            </label>
+                                            <div className="flex items-center justify-between pt-1">
+                                                <Label htmlFor="more-extract-tasks" className="text-xs font-normal">
+                                                    Extract follow-up tasks
+                                                </Label>
+                                                <Switch
+                                                    id="more-extract-tasks"
+                                                    checked={extractTasksRequested}
+                                                    onCheckedChange={setExtractTasksRequested}
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div className="space-y-1">
+                                            <Label className="text-xs">Letter Style</Label>
+                                            <Select
+                                                value={letterType}
+                                                onValueChange={(v) => {
+                                                    const next = v as LetterType;
+                                                    setLetterType(next);
+                                                    if (next === 'new') {
+                                                        setTemplateType('general');
+                                                    } else if (templateType === 'eoe' || templateType === 'oesophageal') {
+                                                        setTemplateType('general');
+                                                    }
+                                                }}
+                                                disabled={!generateLetter}
+                                            >
+                                                <SelectTrigger className="h-8 text-xs">
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="new">New Letter</SelectItem>
+                                                    <SelectItem value="review">Review Letter</SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                        <div className="space-y-1">
+                                            <Label className="text-xs">Pronouns</Label>
+                                            <Select
+                                                value={pronouns}
+                                                onValueChange={(v) => setPronouns(v as any)}
+                                                disabled={!generateLetter}
+                                            >
+                                                <SelectTrigger className="h-8 text-xs">
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="auto">Auto</SelectItem>
+                                                    <SelectItem value="he_him">He/Him</SelectItem>
+                                                    <SelectItem value="she_her">She/Her</SelectItem>
+                                                    <SelectItem value="they_them">They/Them</SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1">
+                                        <Label htmlFor="encounter-date" className="text-xs">Encounter Date</Label>
+                                        <Input
+                                            id="encounter-date"
+                                            type="date"
+                                            value={encounterDate}
+                                            onChange={(e) => setEncounterDate(e.target.value)}
+                                            className="h-8 text-xs"
+                                        />
+                                    </div>
+
+                                    <div className="rounded-md bg-slate-50 border border-slate-200 px-2.5 py-2 text-[11px] text-slate-600 leading-snug">
+                                        <div><span className="font-semibold">Letters:</span> {CONSULT_LETTER_MODEL}</div>
+                                        <div><span className="font-semibold">Notes &amp; Summary:</span> {CONSULT_NOTE_MODEL}</div>
+                                    </div>
+                                </PopoverContent>
+                            </Popover>
                         </div>
-                    </DialogTitle>
+                    </div>
                     <DialogDescription className="sr-only">
                         Zero-scroll consultation recording cockpit for {patientName}
                     </DialogDescription>
                 </DialogHeader>
 
-                {/* Single-Row Compact Top Action Toolbar (always visible, zero scroll) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 flex-shrink-0">
-                    {/* Left: Primary Recording / Input Control */}
-                    <div className="flex items-center gap-2 flex-wrap">
-                        {inputMode === 'record' ? (
-                            <>
-                                {!isRecording && !hasRecording && (
-                                    <Button
-                                        type="button"
-                                        onClick={startRecording}
-                                        size="sm"
-                                        className="h-9 px-3.5 gap-2 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold shadow-xs"
-                                    >
-                                        <Mic className="h-4 w-4" />
-                                        Start Recording
-                                    </Button>
-                                )}
-
-                                {isRecording && (
-                                    <Button
-                                        type="button"
-                                        onClick={stopRecording}
-                                        variant="destructive"
-                                        size="sm"
-                                        className="h-9 px-3.5 gap-2 font-semibold shadow-xs ring-2 ring-red-200"
-                                    >
-                                        <Square className="h-3.5 w-3.5 fill-white" />
-                                        Stop &amp; Generate ({formatDuration(recordingDuration)})
-                                    </Button>
-                                )}
-
-                                {!isRecording && hasRecording && (
-                                    <div className="flex items-center gap-1.5">
-                                        <Button
-                                            type="button"
-                                            onClick={startRecording}
-                                            variant="outline"
-                                            size="sm"
-                                            className="h-8 px-2.5 gap-1.5 bg-white text-xs"
-                                            disabled={isTranscribing || isPreparing || isGeneratingClinical}
-                                        >
-                                            <Mic className="h-3.5 w-3.5" />
-                                            Re-record
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            onClick={transcribeAudio}
-                                            disabled={isTranscribing || audioSizeMB > MAX_TOTAL_MB}
-                                            size="sm"
-                                            className="h-8 px-3 gap-1.5 text-xs"
-                                        >
-                                            {isTranscribing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                                            {isTranscribing ? 'Transcribing...' : `Transcribe (${audioSizeMB.toFixed(1)} MB)`}
-                                        </Button>
-                                    </div>
-                                )}
-                            </>
-                        ) : (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setInputMode('record')}
-                                className="h-8 px-2.5 gap-1.5 bg-white text-xs text-rose-700 border-rose-200 hover:bg-rose-50"
-                            >
-                                <Mic className="h-3.5 w-3.5" />
-                                Switch to Record
-                            </Button>
-                        )}
-
-                        {/* Consult Type Segmented Pill */}
-                        <div className="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 border border-slate-200">
-                            <button
-                                type="button"
-                                onClick={() => handleConsultTypeChange('review_consult')}
-                                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                                    noteType === 'review_consult'
-                                        ? 'bg-white text-slate-900 shadow-2xs'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                            >
-                                Review
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => handleConsultTypeChange('new_consult')}
-                                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all ${
-                                    noteType === 'new_consult'
-                                        ? 'bg-white text-slate-900 shadow-2xs'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                            >
-                                New
-                            </button>
-                        </div>
-
-                        {/* Compact Template Select */}
-                        <Select
-                            value={templateType}
-                            onValueChange={(v) => setTemplateType(v as TemplateType)}
-                            disabled={!generateLetter}
-                        >
-                            <SelectTrigger className="h-8 w-[125px] bg-white text-xs">
-                                <SelectValue placeholder="Template" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="general">General GI</SelectItem>
-                                <SelectItem value="ibd">IBD</SelectItem>
-                                <SelectItem value="functional">Functional GI</SelectItem>
-                                {letterType === 'new' && (
-                                    <>
-                                        <SelectItem value="oesophageal">Oesophageal</SelectItem>
-                                        <SelectItem value="eoe">EoE</SelectItem>
-                                    </>
-                                )}
-                            </SelectContent>
-                        </Select>
-                    </div>
-
-                    {/* Right: Quick Option Pills + More Popover */}
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                            type="button"
-                            onClick={() => setIsComplex(prev => !prev)}
-                            disabled={!generateLetter}
-                            aria-pressed={isComplex}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                                isComplex
-                                    ? 'bg-purple-100 text-purple-800 border-purple-300'
-                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                            }`}
-                            title="Produces a more comprehensive letter covering all transcript-supported clinical details"
-                        >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>Detailed</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => setGeneratePatientSummary(prev => !prev)}
-                            disabled={isPreparing || isGeneratingClinical || isTranscribing}
-                            aria-pressed={generatePatientSummary}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                                generatePatientSummary
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300 shadow-2xs'
-                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                            }`}
-                        >
-                            <UserCheck className="h-3.5 w-3.5" />
-                            <span>{generatePatientSummary ? '✓ Patient Summary' : '+ Patient Summary'}</span>
-                        </button>
-
-                        <Popover>
-                            <PopoverTrigger asChild>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-8 px-2.5 gap-1.5 bg-white text-xs"
-                                >
-                                    <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
-                                    <span>More</span>
-                                </Button>
-                            </PopoverTrigger>
-                            <PopoverContent align="end" className="w-80 space-y-4 p-4">
-                                <div className="space-y-2">
-                                    <Label className="text-xs font-semibold">Input Mode</Label>
-                                    <div className="grid grid-cols-2 gap-1.5">
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant={inputMode === 'record' ? 'default' : 'outline'}
-                                            onClick={() => setInputMode('record')}
-                                            className="h-8 text-xs gap-1.5"
-                                        >
-                                            <Mic className="h-3.5 w-3.5" />
-                                            Record Audio
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant={inputMode === 'paste' ? 'default' : 'outline'}
-                                            onClick={() => setInputMode('paste')}
-                                            className="h-8 text-xs gap-1.5"
-                                        >
-                                            <FileText className="h-3.5 w-3.5" />
-                                            Paste Text
-                                        </Button>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label className="text-xs font-semibold">Outputs</Label>
-                                    <div className="flex flex-col gap-2 text-xs">
-                                        <label className="inline-flex items-center gap-2 cursor-pointer">
-                                            <input
-                                                type="checkbox"
-                                                checked={generateNote}
-                                                onChange={e => setGenerateNote(e.target.checked)}
-                                                className="accent-blue-600"
-                                            />
-                                            <FileText className="h-3.5 w-3.5 text-blue-600" />
-                                            <span>Consult note</span>
-                                        </label>
-                                        <label className="inline-flex items-center gap-2 cursor-pointer">
-                                            <input
-                                                type="checkbox"
-                                                checked={generateLetter}
-                                                onChange={e => setGenerateLetter(e.target.checked)}
-                                                className="accent-purple-600"
-                                            />
-                                            <Mail className="h-3.5 w-3.5 text-purple-600" />
-                                            <span>Referrer letter</span>
-                                        </label>
-                                        <div className="flex items-center justify-between pt-1">
-                                            <Label htmlFor="more-extract-tasks" className="text-xs font-normal">
-                                                Extract follow-up tasks
-                                            </Label>
-                                            <Switch
-                                                id="more-extract-tasks"
-                                                checked={extractTasksRequested}
-                                                onCheckedChange={setExtractTasksRequested}
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2">
-                                    <div className="space-y-1">
-                                        <Label className="text-xs">Letter Style</Label>
-                                        <Select
-                                            value={letterType}
-                                            onValueChange={(v) => {
-                                                const next = v as LetterType;
-                                                setLetterType(next);
-                                                if (next === 'new') {
-                                                    setTemplateType('general');
-                                                } else if (templateType === 'eoe' || templateType === 'oesophageal') {
-                                                    setTemplateType('general');
-                                                }
-                                            }}
-                                            disabled={!generateLetter}
-                                        >
-                                            <SelectTrigger className="h-8 text-xs">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="new">New Letter</SelectItem>
-                                                <SelectItem value="review">Review Letter</SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-1">
-                                        <Label className="text-xs">Pronouns</Label>
-                                        <Select
-                                            value={pronouns}
-                                            onValueChange={(v) => setPronouns(v as any)}
-                                            disabled={!generateLetter}
-                                        >
-                                            <SelectTrigger className="h-8 text-xs">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="auto">Auto</SelectItem>
-                                                <SelectItem value="he_him">He/Him</SelectItem>
-                                                <SelectItem value="she_her">She/Her</SelectItem>
-                                                <SelectItem value="they_them">They/Them</SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-1">
-                                    <Label htmlFor="encounter-date" className="text-xs">Encounter Date</Label>
-                                    <Input
-                                        id="encounter-date"
-                                        type="date"
-                                        value={encounterDate}
-                                        onChange={(e) => setEncounterDate(e.target.value)}
-                                        className="h-8 text-xs"
-                                    />
-                                </div>
-
-                                <div className="rounded-md bg-slate-50 border border-slate-200 px-2.5 py-2 text-[11px] text-slate-600 leading-snug">
-                                    <div><span className="font-semibold">Letters:</span> {CONSULT_LETTER_MODEL}</div>
-                                    <div><span className="font-semibold">Notes &amp; Summary:</span> {CONSULT_NOTE_MODEL}</div>
-                                </div>
-                            </PopoverContent>
-                        </Popover>
-                    </div>
-                </div>
-
-                {/* Zero-Scroll 2-Pane Cockpit Body */}
-                <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(440px,1.08fr)] gap-4">
+                {/* Zero-Scroll 2-Pane Cockpit Body (~40% Notes / ~60% Clinical History) */}
+                <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(320px,2fr)_minmax(480px,3fr)] gap-4">
                     {/* LEFT PANE: Notes / Transcript + Live Generation Status */}
                     <div className="flex flex-col min-h-0 gap-3">
                         {inputMode === 'paste' ? (
@@ -1288,7 +1291,7 @@ export function SmartNoteDialog({
                                     <div className="rounded-lg border border-red-200 bg-white p-2.5 text-xs space-y-1 max-h-28 overflow-y-auto">
                                         <p className="font-semibold text-red-800 flex items-center gap-1.5">
                                             <AlertTriangle className="h-3.5 w-3.5" />
-                                            Flagged Phrases / Validation Warnings (auto-close paused):
+                                            Flagged Phrases / Validation Warnings:
                                         </p>
                                         <ul className="list-disc pl-4 space-y-0.5 text-red-700">
                                             {letterRiskMatches.map((m, idx) => (
@@ -1368,27 +1371,29 @@ export function SmartNoteDialog({
                     </aside>
                 </div>
 
-                {/* Compact Footer */}
-                <DialogFooter className="pt-2 border-t border-slate-100 flex-shrink-0 flex items-center justify-between sm:justify-between gap-2">
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleOpenChange(false)}
-                        disabled={isPreparing || isGeneratingClinical}
-                    >
-                        {hasGenerationActivity && !isPreparing && !isGeneratingClinical ? 'Close' : 'Cancel'}
-                    </Button>
-                    <div className="flex items-center gap-2">
+                {/* Compact Footer (hidden during live/idle record mode to maximize workspace) */}
+                {showFooter && (
+                    <DialogFooter className="pt-2 border-t border-slate-100 flex-shrink-0 flex items-center justify-between sm:justify-between gap-2">
                         <Button
+                            variant="outline"
                             size="sm"
-                            onClick={handleGenerate}
-                            disabled={isPreparing || isGeneratingClinical || isTranscribing || !transcript.trim() || (!generateNote && !generateLetter && !generatePatientSummary)}
+                            onClick={() => handleOpenChange(false)}
+                            disabled={isPreparing || isGeneratingClinical}
                         >
-                            {(isPreparing || isGeneratingClinical) && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-                            {isPreparing ? 'Preparing...' : isGeneratingClinical ? 'Generating Documents...' : 'Generate Smart Note'}
+                            {hasGenerationActivity && !isPreparing && !isGeneratingClinical ? 'Close' : 'Cancel'}
                         </Button>
-                    </div>
-                </DialogFooter>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                onClick={handleGenerate}
+                                disabled={isPreparing || isGeneratingClinical || isTranscribing || !transcript.trim() || (!generateNote && !generateLetter && !generatePatientSummary)}
+                            >
+                                {(isPreparing || isGeneratingClinical) && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                                {isPreparing ? 'Preparing...' : isGeneratingClinical ? 'Generating Documents...' : 'Generate Smart Note'}
+                            </Button>
+                        </div>
+                    </DialogFooter>
+                )}
             </DialogContent>
         </Dialog>
     );

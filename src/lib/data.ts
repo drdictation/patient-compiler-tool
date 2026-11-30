@@ -24,6 +24,8 @@ export interface PatientDetails {
     referring_doctor?: string | null;
     last_encounter_date?: string | null;
     next_recall_date?: string | null;
+    // Historical Genie XML archive link
+    genie_file_id?: string | null;
 }
 
 export interface TimelineEncounter {
