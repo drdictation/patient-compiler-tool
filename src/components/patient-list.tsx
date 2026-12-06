@@ -341,6 +341,8 @@ export function PatientList({
         hasValidInitialRoster ? 'today' : 'all'
     );
     const [isTodayDialogOpen, setIsTodayDialogOpen] = useState(false);
+    const [todayScreenshot, setTodayScreenshot] = useState<File | null>(null);
+    const readingTodayClipboard = useRef(false);
     const [isReferralIntakeOpen, setIsReferralIntakeOpen] = useState(false);
     const [expandedPatientId, setExpandedPatientId] = useState<string | null>(null);
     const [artifactCache, setArtifactCache] = useState<Record<string, PatientArtifactCacheItem>>({});
@@ -723,10 +725,54 @@ export function PatientList({
         router.refresh();
     };
 
+    const openTodayScreenshot = (image: File) => {
+        setTodayScreenshot(image);
+        setIsTodayDialogOpen(true);
+    };
+
+    const handleTodayScreenshotPaste = (event: React.ClipboardEvent<HTMLButtonElement>) => {
+        const image = Array.from(event.clipboardData.items)
+            .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+            .map(item => item.getAsFile())
+            .find((file): file is File => file !== null)
+            ?? Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
+        if (!image) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openTodayScreenshot(image);
+    };
+
+    const handleTodayScreenshotClick = async () => {
+        if (readingTodayClipboard.current) return;
+        const pasteHint = "Copy a schedule screenshot, then press Cmd+V or Ctrl+V on Paste Schedule.";
+        if (!navigator.clipboard?.read) {
+            toast.info(pasteHint);
+            return;
+        }
+
+        readingTodayClipboard.current = true;
+        try {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+                const imageType = item.types.find(type => type.startsWith('image/'));
+                if (!imageType) continue;
+                const blob = await item.getType(imageType);
+                const extension = imageType === 'image/jpeg' ? 'jpg' : imageType.split('/')[1];
+                openTodayScreenshot(new File([blob], `schedule.${extension}`, { type: imageType }));
+                return;
+            }
+            toast.info(pasteHint);
+        } catch {
+            toast.info(pasteHint);
+        } finally {
+            readingTodayClipboard.current = false;
+        }
+    };
+
     // Global paste listener on Today's tab
     useEffect(() => {
         const handleGlobalPaste = (e: ClipboardEvent) => {
-            if (viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient) return;
+            if (e.defaultPrevented || viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient) return;
             const items = e.clipboardData?.items;
             if (!items) return;
             for (let i = 0; i < items.length; i++) {
@@ -911,7 +957,7 @@ export function PatientList({
                     </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     <Button
                         size="sm"
                         variant="outline"
@@ -931,6 +977,19 @@ export function PatientList({
                     >
                         <FileScan className="h-3.5 w-3.5" />
                         <span>Paste Referral</span>
+                    </Button>
+
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleTodayScreenshotClick}
+                        onPaste={handleTodayScreenshotPaste}
+                        title="Paste an appointment screenshot from the clipboard"
+                        className="h-8 px-3 gap-1.5 text-xs font-semibold border-indigo-200 text-indigo-700"
+                    >
+                        <ClipboardList className="h-3.5 w-3.5" />
+                        <span>Paste Schedule</span>
                     </Button>
 
                     <Button
@@ -1664,7 +1723,11 @@ export function PatientList({
             {/* Today's List Configuration Dialog */}
             <TodayListDialog
                 open={isTodayDialogOpen}
-                onOpenChange={setIsTodayDialogOpen}
+                onOpenChange={(open) => {
+                    setIsTodayDialogOpen(open);
+                    if (!open) setTodayScreenshot(null);
+                }}
+                initialScreenshot={todayScreenshot}
                 patients={allPatients.length > 0 ? allPatients : initialPatients}
                 selectedIds={todayPatientIds}
                 onSaveList={handleSaveTodayList}

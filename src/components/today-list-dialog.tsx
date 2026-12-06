@@ -35,6 +35,7 @@ interface TodayListDialogProps {
     onOpenChange: (open: boolean) => void;
     patients: PatientOption[];
     selectedIds: string[];
+    initialScreenshot?: File | null;
     onSaveList: (ids: string[]) => void;
 }
 
@@ -59,6 +60,7 @@ export function TodayListDialog({
     onOpenChange,
     patients,
     selectedIds,
+    initialScreenshot,
     onSaveList
 }: TodayListDialogProps) {
     const router = useRouter();
@@ -71,6 +73,7 @@ export function TodayListDialog({
     const [parsedSchedule, setParsedSchedule] = useState<MatchResolution[]>([]);
     const [isCreatingPatientId, setIsCreatingPatientId] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const processedInitialScreenshot = useRef<File | null>(null);
 
     // Synchronize currentIds with selectedIds on open
     useEffect(() => {
@@ -236,6 +239,12 @@ export function TodayListDialog({
             setIsParsingImage(false);
         }
     }, [matchScheduleEntries]);
+
+    useEffect(() => {
+        if (!open || !initialScreenshot || processedInitialScreenshot.current === initialScreenshot) return;
+        processedInitialScreenshot.current = initialScreenshot;
+        void processScreenshot(initialScreenshot);
+    }, [open, initialScreenshot, processScreenshot]);
 
     // Handle pasting an image into the dialog
     useEffect(() => {
