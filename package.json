@@ -7,7 +7,10 @@
     "local": "next dev --hostname 127.0.0.1 --port 3210",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "predev": "node scripts/prepare-referral-ocr.mjs",
+    "prelocal": "node scripts/prepare-referral-ocr.mjs",
+    "prebuild": "node scripts/prepare-referral-ocr.mjs"
   },
   "dependencies": {
     "@radix-ui/react-alert-dialog": "^1.1.15",
@@ -25,6 +28,7 @@
     "@radix-ui/react-tabs": "^1.1.13",
     "@supabase/supabase-js": "^2.90.0",
     "@tailwindcss/typography": "^0.5.19",
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/pg": "^8.16.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

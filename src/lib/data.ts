@@ -1,6 +1,7 @@
 
 import { supabase } from './supabase';
 import { ClinicalSnapshot } from './clinical-snapshot';
+import { readEncounterNotes, type ImportedReferral } from './referral-text';
 
 export type { ClinicalSnapshot };
 
@@ -32,6 +33,7 @@ export interface TimelineEncounter {
     id: string;
     encounter_date: string;
     notes?: string;
+    referrals?: ImportedReferral[];
     source_records: Array<{
         id: string;
         heroku_id: number;
@@ -115,13 +117,17 @@ export async function getPatientTimeline(patientId: string) {
         return acc;
     }, {});
 
-    return encounters.map((enc) => ({
-        id: enc.id,
-        encounter_date: enc.encounter_date,
-        notes: enc.notes,
-        source_records: recordsByDate[enc.encounter_date] || [],
-        artifacts: artifactsByEncounter[enc.id] || []
-    }));
+    return encounters.map((enc) => {
+        const { notes, referrals } = readEncounterNotes(enc.notes);
+        return {
+            id: enc.id,
+            encounter_date: enc.encounter_date,
+            notes: notes ?? undefined,
+            referrals,
+            source_records: recordsByDate[enc.encounter_date] || [],
+            artifacts: artifactsByEncounter[enc.id] || []
+        };
+    });
 }
 
 export interface PatientIssue {

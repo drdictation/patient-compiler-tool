@@ -47,7 +47,7 @@
 │  │ - Referrer Letters: gpt-6-luna (OpenAI Responses API, fallback gemini-3.8-flash) │  │
 │  │ - Consult Notes & Patient Summaries: gemini-3.1-flash-lite (Google GenAI)        │  │
 │  │ - Endoscopy & Clinical Briefs: gemini-2.5-flash                                  │  │
-│  │ - Referral Intake OCR Parser: gemini-2.5-flash                                   │  │
+│  │ - Referral Intake: local Tesseract OCR                                          │  │
 │  │ - Email Matching: gemini-3.1-flash-lite                                          │  │
 │  │ - Task Extraction: Groq Llama 4 Scout / GPT OSS 120B                             │  │
 │  │ - Audio Transcription: Groq Whisper Large v3                                     │  │
@@ -92,13 +92,10 @@
 - **Strict Tone Directives**: Treats the patient as an articulate adult. Absolutely forbids condescending cheerleading clichés ("You've got this!", "Be kind to yourself!") or baby talk ("tummy troubles").
 - **Grounded Physiological Explanations**: Clearly explains complex gut-brain mechanisms discussed (visceral hypersensitivity, dysmotility, pelvic floor dyssynergia) and management steps (medications with titration, toilet posture with footstool/Squatty Potty biomechanics, dietary protocols, investigations, and red flags).
 
-### 4. Referral Intake & Document OCR Scanner (`/api/referral-intake`)
-- **Document Ingestion**: Client-side OCR via `tesseract.js` + LLM extraction (`gemini-2.5-flash`) parsing referral letters, endoscopy lists, or scanned consults.
-- **Dual Mode**:
-  - `endoscopy`: 3-point briefing card (Indication, Risks & Context, Procedural Actions/biopsy protocol).
-  - `consult`: Clinical review card (Reason for Referral, Medical History & Meds, Investigations, Questions & Plan).
-- **Patient Matching & Merging**: Normalizes names, strips honorifics (`cleanPatientName`), matches existing patients or registers new patients, and appends structured cards directly into patient records.
-
+### 4. Referral Intake & Document OCR Scanner
+- In Consult and Endoscopy, paste or upload an image to read it locally with Tesseract, or paste the referral text directly.
+- Review the text and confirm the patient's name and date of birth. No generative model is called in this import flow.
+- The reviewed source text appears under **Incoming referrals** on the patient's timeline, with in-place phrase highlights for scanning. It does not replace or generate a clinical note. The highlights are reading aids, not extracted diagnoses or a substitute for reviewing the referral.
 ### 5. 0ms Formatted Quick-Copy & Today's List
 - **0ms Instant Copy**: `getBatchPatientArtifacts` pre-fetches the latest note, letter, and patient summary for all patients in just 2 queries across encounters.
 - **Rich HTML Clipboard**: Generates beautifully styled HTML (`text/html` in 10pt Arial with indented lists, styled paragraphs, and bold headings) alongside plain text (`text/plain`). Doctors can 1-click paste notes or letters directly into clinical software (Genie, Best Practice, MedicalDirector) or email with zero formatting corruption.

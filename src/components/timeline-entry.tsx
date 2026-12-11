@@ -12,6 +12,8 @@ import { ArtifactSection } from '@/components/artifact-section';
 import { CreateDocumentDialog } from '@/components/create-document-dialog';
 import ReactMarkdown from 'react-markdown';
 import { toast } from 'sonner';
+import { ReferralHighlightedText } from '@/components/referral-highlighted-text';
+import type { ImportedReferral } from '@/lib/referral-text';
 
 interface SourceRecord {
     id: string;
@@ -37,6 +39,7 @@ interface Artifact {
 interface Encounter {
     id: string;
     encounter_date: string;
+    referrals?: ImportedReferral[];
     source_records: SourceRecord[];
     artifacts: Artifact[];
 }
@@ -280,7 +283,7 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
     const hasTranscript = encounter.artifacts.some(a => a.artifact_type === 'RAW_TRANSCRIPT' && a.versions.length > 0);
     const hasNotes = encounter.artifacts.some(a => a.artifact_type === 'INTERNAL_NOTE' && a.versions.length > 0);
     const hasLetters = encounter.artifacts.some(a => a.artifact_type === 'REFERRER_LETTER' && a.versions.length > 0);
-    const hasReferrals = encounter.artifacts.some(a => a.artifact_type === 'REFERRAL_LETTER' && a.versions.length > 0);
+    const hasReferrals = !!encounter.referrals?.length || encounter.artifacts.some(a => a.artifact_type === 'REFERRAL_LETTER' && a.versions.length > 0);
     const hasSummaries = encounter.artifacts.some(a => a.artifact_type === 'PATIENT_SUMMARY' && a.versions.length > 0);
 
     const noteArtifact = encounter.artifacts.find(a => a.artifact_type === 'INTERNAL_NOTE');
@@ -579,6 +582,20 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                                 />
                             )}
                         </div>
+                    )}
+
+                    {!!encounter.referrals?.length && (
+                        <section id={`incoming-referrals-${encounter.id}`} className="space-y-3 scroll-mt-24" aria-label="Incoming referrals">
+                            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Incoming referrals</h4>
+                            {encounter.referrals.map((referral, index) => (
+                                <div key={`${referral.importedAt}-${index}`} className="space-y-2 rounded-md border p-3">
+                                    <p className="text-xs font-medium text-muted-foreground">
+                                        {referral.mode === 'endoscopy' ? 'Endoscopy' : 'Consult'} referral · Source text
+                                    </p>
+                                    <ReferralHighlightedText text={referral.text} />
+                                </div>
+                            ))}
+                        </section>
                     )}
 
                     {/* REFERRAL LETTERS (OUTBOUND) */}

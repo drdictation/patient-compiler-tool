@@ -344,6 +344,7 @@ export function PatientList({
     const [todayScreenshot, setTodayScreenshot] = useState<File | null>(null);
     const readingTodayClipboard = useRef(false);
     const [isReferralIntakeOpen, setIsReferralIntakeOpen] = useState(false);
+    const [pastedReferralImage, setPastedReferralImage] = useState<File | null>(null);
     const [expandedPatientId, setExpandedPatientId] = useState<string | null>(null);
     const [artifactCache, setArtifactCache] = useState<Record<string, PatientArtifactCacheItem>>({});
     const artifactCacheRef = useRef(artifactCache);
@@ -686,7 +687,7 @@ export function PatientList({
         router.refresh();
     };
 
-    const handlePatientPrepped = (patientId: string, displayName: string, prepNote: string) => {
+    const handlePatientPrepped = (patientId: string) => {
         // Add to today list if not already present
         if (!todayPatientIds.includes(patientId)) {
             const updated = [patientId, ...todayPatientIds];
@@ -701,23 +702,6 @@ export function PatientList({
             }
             saveTodayRoster(updated).catch(() => {});
         }
-
-        // Cache the prep note
-        setArtifactCache(prev => {
-            const next = {
-                ...prev,
-                [patientId]: {
-                    ...prev[patientId],
-                    internalNote: prepNote
-                }
-            };
-            try {
-                localStorage.setItem('pct_today_artifact_cache', JSON.stringify(next));
-            } catch (e) {
-                console.error(e);
-            }
-            return next;
-        });
 
         // Switch to today view and expand newly prepped patient
         setViewMode('today');
@@ -777,6 +761,10 @@ export function PatientList({
             if (!items) return;
             for (let i = 0; i < items.length; i++) {
                 if (items[i].type.startsWith('image/')) {
+                    const image = items[i].getAsFile();
+                    if (!image) continue;
+                    e.preventDefault();
+                    setPastedReferralImage(image);
                     setIsReferralIntakeOpen(true);
                     break;
                 }
@@ -1736,7 +1724,8 @@ export function PatientList({
             {/* Referral Screenshot Intake Dialog */}
             <ReferralIntakeDialog
                 isOpen={isReferralIntakeOpen}
-                onClose={() => setIsReferralIntakeOpen(false)}
+                initialImage={pastedReferralImage}
+                onClose={() => { setIsReferralIntakeOpen(false); setPastedReferralImage(null); }}
                 onPatientPrepped={handlePatientPrepped}
             />
         </div>

@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { isAuthenticated } from '@/lib/auth';
+import { mergeEncounterReferralNotes } from '@/lib/referral-text';
 
 export async function POST(request: Request) {
     if (!(await isAuthenticated())) {
@@ -33,12 +34,24 @@ export async function POST(request: Request) {
                 // Check if target has encounter on same date
                 const { data: tEnc } = await supabase
                     .from('encounter')
-                    .select('id')
+                    .select('id,notes,updated_at')
                     .eq('canonical_patient_id', targetId)
                     .eq('encounter_date', sEnc.encounter_date)
                     .single();
 
                 if (tEnc) {
+                    // Preserve incoming source referrals before removing the duplicate encounter.
+                    const mergedNotes = mergeEncounterReferralNotes(tEnc.notes, sEnc.notes);
+                    if (mergedNotes !== tEnc.notes) {
+                        const priorTime = tEnc.updated_at ? Date.parse(tEnc.updated_at) : 0;
+                        let update = supabase.from('encounter')
+                            .update({ notes: mergedNotes, updated_at: new Date(Math.max(Date.now(), priorTime + 1)).toISOString() })
+                            .eq('id', tEnc.id);
+                        update = tEnc.updated_at === null ? update.is('updated_at', null) : update.eq('updated_at', tEnc.updated_at);
+                        const { data: saved, error } = await update.select('id').maybeSingle();
+                        if (error || !saved) throw new Error('Could not preserve the incoming referrals during merge. Try again.');
+                    }
+
                     // COLLISION: Target already has an encounter on this date.
                     // Move artifacts from source encounter to target encounter.
                     const { data: sArtifacts } = await supabase
@@ -83,7 +96,10 @@ export async function POST(request: Request) {
                         }
                     }
                     // Delete the source encounter now that it's empty
-                    await supabase.from('encounter').delete().eq('id', sEnc.id);
+                    let removal = supabase.from('encounter').delete().eq('id', sEnc.id);
+                    removal = sEnc.updated_at === null ? removal.is('updated_at', null) : removal.eq('updated_at', sEnc.updated_at);
+                    const { data: removed, error: removeError } = await removal.select('id').maybeSingle();
+                    if (removeError || !removed) throw new Error('The source encounter changed during merge. Try again.');
                 } else {
                     // NO COLLISION: Just reassign the encounter to the target patient
                     await supabase.from('encounter').update({ canonical_patient_id: targetId }).eq('id', sEnc.id);

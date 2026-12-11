@@ -6,6 +6,8 @@ import { getMelbourneDate, ROSTER_EXPIRATION_HOURS } from '@/lib/date-time';
 import { PatientDetails, getPatientDetails, getPatientTimeline } from '@/lib/data';
 import { ClinicalSnapshot, PriorNoteInput, buildPriorNotesFromTimeline } from '@/lib/clinical-snapshot';
 import { cleanPatientDisplayName, normalizePatientName } from '@/lib/patient-name';
+import { isAuthenticated } from '@/lib/auth';
+import { appendReferral, MAX_REFERRAL_CHARS, parseReferralDob, type ImportedReferral, type ReferralIntakeMode } from '@/lib/referral-text';
 
 // Re-export patient name normalization helpers
 export { cleanPatientDisplayName, normalizePatientName };
@@ -2133,192 +2135,73 @@ export async function generateAdditionalDocument(
     }
 }
 
-// ============ REFERRAL INTAKE & PREP PERSISTENCE ============
-
-export type ReferralIntakeMode = 'endoscopy' | 'general';
+// ============ INCOMING REFERRALS ============
 
 export interface SaveReferralIntakeInput {
-    intakeMode?: ReferralIntakeMode;
-    patient: {
-        displayName: string;
-        dateOfBirth?: string;
-        gender?: string;
-        referringDoctor?: string;
-        referralDate?: string;
-    };
-    procedure?: string; // used in endoscopy mode
-    clinicalFocus?: string; // used in general mode
-    summaryCard: {
-        // Endoscopy mode fields
-        indication?: string;
-        risksAndContext?: string;
-        proceduralActions?: string;
-        // General consult mode fields
-        reasonForReferral?: string;
-        medicalHistoryAndMeds?: string;
-        investigations?: string;
-        questionsAndPlan?: string;
-    };
-    rawOcrText: string;
-    encounterDate?: string;
+    mode: ReferralIntakeMode;
+    name: string;
+    dob: string;
+    text: string;
 }
 
-export interface SaveReferralIntakeResult {
-    success: boolean;
-    patientId?: string;
-    displayName?: string;
-    prepNoteContent?: string;
-    error?: string;
-}
+type SaveReferralIntakeResult =
+    | { success: true; patientId: string; encounterId: string; displayName: string }
+    | { success: false; error: string };
 
-/**
- * Persists parsed referral details: matches or creates canonical_patient,
- * creates encounter, stores raw OCR as RAW_TRANSCRIPT and REFERRAL_LETTER,
- * and the structured summary card as INTERNAL_NOTE.
- */
-export async function saveReferralIntakeResult(
-    input: SaveReferralIntakeInput
-): Promise<SaveReferralIntakeResult> {
+export async function saveReferralIntakeResult(input: SaveReferralIntakeInput): Promise<SaveReferralIntakeResult> {
+    if (!(await isAuthenticated())) return { success: false, error: 'Please sign in again.' };
+    if (!input || !['general', 'endoscopy'].includes(input.mode) ||
+        typeof input.text !== 'string' || !input.text.trim() || input.text.length > MAX_REFERRAL_CHARS ||
+        typeof input.name !== 'string' || typeof input.dob !== 'string') {
+        return { success: false, error: 'Provide the referral text and confirm the patient details.' };
+    }
+    const displayName = cleanPatientDisplayName(input.name);
+    const dob = parseReferralDob(input.dob);
+    if (!input.name.trim() || displayName === 'Unknown Patient' || displayName.length > 120 || !dob) {
+        return { success: false, error: 'Enter and confirm the patient’s name and date of birth.' };
+    }
     try {
-        const displayName = cleanPatientDisplayName(input.patient?.displayName || 'Unknown Patient');
         const normalizedName = normalizePatientName(displayName);
-
-        // 1. Check for existing patient
-        let patientId: string | null = null;
-        let { data: existingPatients } = await supabase
-            .from('canonical_patient')
-            .select('id, display_name, normalized_name, date_of_birth, referring_doctor')
+        const { data: matches, error: matchError } = await supabase.from('canonical_patient')
+            .select('id,display_name,date_of_birth')
             .eq('normalized_name', normalizedName);
-
-        // If no exact normalized_name match, check if an existing record matches once titles are stripped
-        if (!existingPatients || existingPatients.length === 0) {
-            const { data: candidates } = await supabase
-                .from('canonical_patient')
-                .select('id, display_name, normalized_name, date_of_birth, referring_doctor')
-                .ilike('normalized_name', `%${normalizedName}%`);
-
-            if (candidates && candidates.length > 0) {
-                const titleStrippedMatch = candidates.filter(
-                    p => normalizePatientName(p.normalized_name) === normalizedName
-                );
-                if (titleStrippedMatch.length > 0) {
-                    existingPatients = titleStrippedMatch;
-                }
-            }
+        if (matchError) throw matchError;
+        let patient = matches.find(p => p.date_of_birth === dob);
+        if (matches.length && (!patient || matches.filter(p => p.date_of_birth === dob).length !== 1)) {
+            return { success: false, error: 'An existing record has this name, but the date of birth is missing, different, or ambiguous. Check the patient record before importing.' };
         }
-
-        if (existingPatients && existingPatients.length > 0) {
-            // If DOB is present, try to find an exact match
-            if (input.patient.dateOfBirth) {
-                const dobMatch = existingPatients.find(p => p.date_of_birth === input.patient.dateOfBirth);
-                patientId = dobMatch ? dobMatch.id : existingPatients[0].id;
-            } else {
-                patientId = existingPatients[0].id;
-            }
-
-            // Update patient details if they were empty
-            const updates: Record<string, any> = {};
-            if (!existingPatients[0].date_of_birth && input.patient.dateOfBirth) {
-                updates.date_of_birth = input.patient.dateOfBirth;
-            }
-            if (!existingPatients[0].referring_doctor && input.patient.referringDoctor) {
-                updates.referring_doctor = input.patient.referringDoctor;
-            }
-            if (Object.keys(updates).length > 0) {
-                await supabase.from('canonical_patient').update(updates).eq('id', patientId);
-            }
-        } else {
-            // Create new patient
-            const { data: newPat, error: createError } = await supabase
-                .from('canonical_patient')
-                .insert({
-                    display_name: displayName,
-                    normalized_name: normalizedName,
-                    date_of_birth: input.patient.dateOfBirth || null,
-                    referring_doctor: input.patient.referringDoctor || null,
-                    identity_verified: false
-                })
-                .select('id')
-                .single();
-
-            if (createError || !newPat) {
-                throw new Error(createError?.message || 'Failed to create patient');
-            }
-            patientId = newPat.id;
+        if (!patient) {
+            const { data, error } = await supabase.from('canonical_patient')
+                .insert({ display_name: displayName, normalized_name: normalizedName, date_of_birth: dob, identity_verified: false })
+                .select('id,display_name,date_of_birth').single();
+            if (error || !data) throw error ?? new Error('Patient record could not be created');
+            patient = data;
         }
-
-        if (!patientId) {
-            throw new Error('Failed to resolve or create patient record');
+        const encounterId = await ensureEncounter(patient.id, getMelbourneDate());
+        const referral: ImportedReferral = { mode: input.mode, text: input.text, importedAt: new Date().toISOString() };
+        // Append, not replace: other incoming letters and any pre-existing encounter notes stay intact.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const { data: encounter, error: readError } = await supabase.from('encounter')
+                .select('notes,updated_at').eq('id', encounterId).single();
+            if (readError || !encounter) throw readError ?? new Error('Encounter not found');
+            const previous = encounter.notes as string | null;
+            const next = appendReferral(previous, referral);
+            if (next !== previous) {
+                const priorTime = encounter.updated_at ? Date.parse(encounter.updated_at) : 0;
+                const updatedAt = new Date(Math.max(Date.now(), priorTime + 1)).toISOString();
+                let write = supabase.from('encounter')
+                    .update({ notes: next, updated_at: updatedAt }).eq('id', encounterId);
+                write = encounter.updated_at === null ? write.is('updated_at', null) : write.eq('updated_at', encounter.updated_at);
+                const { data: updated, error: writeError } = await write.select('id').maybeSingle();
+                if (writeError) throw writeError;
+                if (!updated) continue;
+            }
+            revalidatePath('/');
+            revalidatePath(`/patient/${patient.id}`);
+            return { success: true, patientId: patient.id, encounterId, displayName: patient.display_name };
         }
-
-        // 2. Ensure encounter
-        const encounterDate = input.encounterDate || getMelbourneDate();
-        const encounterId = await ensureEncounter(patientId, encounterDate);
-
-        // 3. Construct structured Markdown note depending on mode
-        const mode = input.intakeMode || 'endoscopy';
-        let prepNoteContent = '';
-
-        if (mode === 'general') {
-            const card = input.summaryCard;
-            prepNoteContent = `## REFERRAL SUMMARY & CLINICAL BRIEF
-**Focus / Reason for Visit:** ${input.clinicalFocus || 'General Gastroenterology Consult'}
-**Referring Doctor:** ${input.patient.referringDoctor || 'Unknown'}${input.patient.referralDate ? ` (Date of Referral: ${input.patient.referralDate})` : ''}
-${input.patient.dateOfBirth ? `**DOB:** ${input.patient.dateOfBirth}` : ''}
-
-### 1. Reason for Referral & Clinical Symptoms
-${card.reasonForReferral || card.indication || 'Not specified'}
-
-### 2. Medical History & Current Medications
-${card.medicalHistoryAndMeds || card.risksAndContext || 'None recorded'}
-
-### 3. Prior Investigations & Findings
-${card.investigations || 'None reported'}
-
-### 4. Key Questions & Plan for Consult
-${card.questionsAndPlan || card.proceduralActions || 'Review clinical history and management plan'}
-`;
-        } else {
-            // Default endoscopy mode
-            prepNoteContent = `## ENDOSCOPY PREP & REFERRAL SUMMARY
-**Procedure:** ${input.procedure || 'Endoscopy'}
-**Referring Doctor:** ${input.patient.referringDoctor || 'Unknown'}${input.patient.referralDate ? ` (Date of Referral: ${input.patient.referralDate})` : ''}
-${input.patient.dateOfBirth ? `**DOB:** ${input.patient.dateOfBirth}` : ''}
-
-### 1. Indication & Symptoms
-${input.summaryCard.indication || 'Not specified'}
-
-### 2. Key Risks & Clinical Context
-${input.summaryCard.risksAndContext || 'None identified'}
-
-### 3. Procedural & Biopsy Actions
-${input.summaryCard.proceduralActions || 'Standard protocol'}
-`;
-        }
-
-        // 4. Save artifacts
-        if (input.rawOcrText && input.rawOcrText.trim()) {
-            // Raw text for immutable audit record
-            await saveArtifact(encounterId, 'RAW_TRANSCRIPT', input.rawOcrText.trim());
-            // Full referral letter directly into patient's record
-            await saveArtifact(encounterId, 'REFERRAL_LETTER', input.rawOcrText.trim());
-        }
-        await saveArtifact(encounterId, 'INTERNAL_NOTE', prepNoteContent.trim());
-
-        revalidatePath('/');
-        revalidatePath('/patient/[id]');
-
-        return {
-            success: true,
-            patientId,
-            displayName,
-            prepNoteContent
-        };
-    } catch (err: any) {
-        console.error('Failed to save referral intake result:', err);
-        return {
-            success: false,
-            error: err.message || 'Failed to save referral intake record'
-        };
+        return { success: false, error: 'The encounter changed while saving. Try again.' };
+    } catch {
+        return { success: false, error: 'The referral could not be saved. Your text is still here; try again.' };
     }
 }
