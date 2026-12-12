@@ -45,18 +45,35 @@ const TERMS = /\b(?:(?:family[ \t]+(?:history|hx)|f\.?h\.?x\.?)\s*(?:of\s+|[:–
 const NEGATED = /\b(?:no|not|never|den(?:y|ies|ied)|without|negative|absent|nil)\b/i;
 const UNCERTAIN = /\b(?:possible|query|suspect(?:ed)?|uncertain|unclear|rule\s+out)\b/i;
 
+// Within a line, retain conjunctions for lists such as "No PR bleeding or diarrhoea".
+const CLAUSE_BOUNDARY = /(?:[.;!]\s*|[\p{L}\p{N})]\?\s*|\b(?:but|however|although)\b)/iu;
+const CONTINUES_ON_NEXT_LINE = /(?:\b(?:and|or|nor|of|for)\s*|,\s*|^\s*(?:no|nil|without|possible|query|\?)\s*)$/i;
+const LEADING_QUERY = /(?:^|[\s(:–—-])\?[ \t(:–—-]*$/;
+const POSTFIX_QUALIFIER = /^[ \t]*(?:[:=–—(-][ \t]*)?(?:(?:is|was)[ \t]+)?(?:no\b|negative\b|absent\b|nil\b|denied\b|not[ \t]+(?:present|reported|noted|seen|confirmed|documented|observed)\b|(?:possible|uncertain|unclear|suspected)\b|\?)/i;
+
+function referralClauseBefore(text: string, start: number): string {
+    const lines = text.slice(Math.max(0, start - 130), start).split(/\r\n?|\n/);
+    let clause = lines.pop() ?? '';
+    // Plain new lines usually separate findings. Carry context only across an
+    // explicit continuation, and never into a fresh bullet.
+    while (lines.length && !/^[ \t]*(?:[-*•]|\d+[.)])[ \t]+/.test(clause)) {
+        const previous = lines.pop()!;
+        if (!CONTINUES_ON_NEXT_LINE.test(previous)) break;
+        clause = previous + ' ' + clause;
+    }
+    return clause.split(CLAUSE_BOUNDARY).pop() ?? '';
+}
+
 export function referralHighlights(text: string): Array<{ start: number; end: number }> {
     const hits: Array<{ start: number; end: number }> = [];
     for (const match of text.matchAll(TERMS)) {
         const start = match.index!;
         const end = start + match[0].length;
-        // Keep the highlight with its qualifier. Suppress ambiguous matches rather than asserting a fact.
-        const before = text.slice(Math.max(0, start - 130), start)
-            .split(/(?:[.;!?]\s*|\b(?:but|however|although)\b)/i).pop() ?? '';
+        // These are visual cues only; leave all source words exactly as imported.
+        const before = referralClauseBefore(text, start);
         const after = text.slice(end, end + 55);
-        if (NEGATED.test(before) || UNCERTAIN.test(before) || /\?\s*$/.test(before) ||
-            NEGATED.test(match[0]) ||
-            /^\s*(?:[:=–-]\s*)?(?:(?:is|was)\s+)?(?:no\b|negative\b|absent\b|nil\b|denied\b|\?)/i.test(after)) continue;
+        if (NEGATED.test(before) || UNCERTAIN.test(before) || LEADING_QUERY.test(before) ||
+            NEGATED.test(match[0]) || UNCERTAIN.test(match[0]) || POSTFIX_QUALIFIER.test(after)) continue;
         hits.push({ start, end });
     }
     return hits;

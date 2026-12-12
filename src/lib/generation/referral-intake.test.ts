@@ -72,4 +72,28 @@ describe('Incoming referral intake', () => {
         assert.deepEqual(referralHighlights('Rectal bleeding: denied. Family history negative for bowel cancer. Diarrhoea?'), []);
         assert.deepEqual(referralHighlights('PR bleeding and abdominal pain.'), [{start: 0,end: 11}, {start: 16,end: 30}]);
     });
+
+    it('does not carry qualifiers into a separate line, bullet, or contrast', () => {
+        const cases: [string, string[]][] = [
+            ['No PR bleeding\nDiarrhoea for 6 weeks.', ['Diarrhoea']],
+            ['Nil PR bleeding\r\nFather had bowel cancer.', ['Father had bowel cancer']],
+            ['No polyps; PR bleeding.', ['PR bleeding']],
+            ['No PR bleeding, but diarrhoea.', ['diarrhoea']],
+            ['No PR bleeding or\ndiarrhoea.', []],
+            ['No\nPR bleeding.', []],
+            ['No PR bleeding or\n• Diarrhoea for 6 weeks.', ['Diarrhoea']],
+            ['Abdominal pain.\n? PR bleeding', ['Abdominal pain']],
+            ['Possible abdominal pain? PR bleeding.', ['PR bleeding']],
+        ];
+        for (const [text, expected] of cases) {
+            assert.deepEqual(referralHighlights(text).map(({ start, end }) => text.slice(start, end)), expected, text);
+        }
+    });
+
+    it('does not emphasise leading questions or trailing denials', () => {
+        const cases = ['? PR bleeding', 'Symptoms: ? PR bleeding', '(? PR bleeding)', 'PR bleeding not present.',
+            'PR bleeding: was not noted.', 'PR bleeding (not reported).', 'Diarrhoea: uncertain.', 'PR bleeding?'];
+        for (const text of cases) assert.deepEqual(referralHighlights(text), [], text);
+    });
+
 });

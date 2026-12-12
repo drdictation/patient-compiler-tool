@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Worker } from 'tesseract.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -25,8 +25,11 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
     const router = useRouter();
     const [mode, setMode] = useState<ReferralIntakeMode>('endoscopy');
     const [text, setText] = useState('');
-    const [name, setName] = useState('');
-    const [dob, setDob] = useState('');
+    const [manualName, setManualName] = useState<string | null>(null);
+    const [manualDob, setManualDob] = useState<string | null>(null);
+    const suggestedIdentity = useMemo(() => guessReferralIdentity(text), [text]);
+    const name = manualName ?? suggestedIdentity.name;
+    const dob = manualDob ?? suggestedIdentity.dob;
     const [confirmed, setConfirmed] = useState(false);
     const [imageUrl, setImageUrl] = useState('');
     const [scanning, setScanning] = useState(false);
@@ -47,7 +50,7 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
 
     useEffect(() => {
         if (!isOpen) {
-            setText(''); setName(''); setDob(''); setConfirmed(false);
+            setText(''); setManualName(null); setManualDob(null); setConfirmed(false);
             setImageUrl(''); setScanError(''); setScanning(false); setSaving(false);
         }
         return () => {
@@ -58,10 +61,7 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
     }, [isOpen, cancelScan]);
 
     const applyText = useCallback((value: string) => {
-        const guess = guessReferralIdentity(value);
         setText(value);
-        setName(current => current || guess.name);
-        setDob(current => current || guess.dob);
         setConfirmed(false);
     }, []);
 
@@ -74,7 +74,7 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
         if (previewRef.current) URL.revokeObjectURL(previewRef.current);
         previewRef.current = URL.createObjectURL(file);
         setImageUrl(previewRef.current);
-        setText(''); setName(''); setDob(''); setConfirmed(false);
+        setText(''); setManualName(null); setManualDob(null); setConfirmed(false);
         setScanError(''); setScanning(true);
         const job: { worker?: Worker; cancelled: boolean } = { cancelled: false };
         scanRef.current = job;
@@ -162,8 +162,7 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
                     if (previewRef.current) URL.revokeObjectURL(previewRef.current);
                     previewRef.current = '';
                     setImageUrl(''); setScanError(''); setScanning(false);
-                    const guess = guessReferralIdentity(pasted);
-                    setText(pasted); setName(guess.name); setDob(guess.dob); setConfirmed(false);
+                    setText(pasted); setManualName(null); setManualDob(null); setConfirmed(false);
                 }}>
                 <DialogHeader>
                     <DialogTitle>Import referral</DialogTitle>
@@ -204,10 +203,10 @@ export function ReferralIntakeDialog({ isOpen, initialImage, onClose, onPatientP
                 <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1"><Label htmlFor="import-referral-name">Patient name</Label>
                         <Input id="import-referral-name" value={name} disabled={saving || scanning}
-                            onChange={e => { setName(e.target.value); setConfirmed(false); }} /></div>
+                            onChange={e => { setManualName(e.target.value); setConfirmed(false); }} /></div>
                     <div className="space-y-1"><Label htmlFor="import-referral-dob">Date of birth</Label>
                         <Input id="import-referral-dob" value={dob} placeholder="DD/MM/YYYY" disabled={saving || scanning}
-                            onChange={e => { setDob(e.target.value); setConfirmed(false); }} /></div>
+                            onChange={e => { setManualDob(e.target.value); setConfirmed(false); }} /></div>
                 </div>
                 <label className="flex items-start gap-2 text-sm">
                     <input className="mt-1" type="checkbox" checked={confirmed} disabled={saving || scanning}
