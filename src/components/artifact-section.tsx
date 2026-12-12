@@ -1,5 +1,6 @@
 'use client';
 
+import { LetterCopyWarning, useLetterCopyWarning } from '@/components/letter-copy-warning';
 import React, { useState, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,7 @@ function highlightChildren(children: React.ReactNode, regex: RegExp | null): Rea
 export function ArtifactSection({ encounterId, type, initialArtifact, readOnly = false }: ArtifactSectionProps) {
     const [isEditing, setIsEditing] = useState(false);
     const [content, setContent] = useState(initialArtifact?.versions.find(v => v.version_number === initialArtifact.current_version)?.content || '');
+    const letterCopy = useLetterCopyWarning();
     const [loading, setLoading] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -180,8 +182,12 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                 }
             } catch {
                 if (currentVersionContent) {
-                    await navigator.clipboard.writeText(currentVersionContent);
-                    toast.success(`${label} copied to clipboard (plain text)`);
+                    try {
+                        await navigator.clipboard.writeText(currentVersionContent);
+                        toast.success(`${label} copied to clipboard (plain text)`);
+                    } catch {
+                        toast.error('Failed to copy');
+                    }
                 }
             }
         }
@@ -213,7 +219,11 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                             variant="ghost"
                             size="sm"
                             className={`h-7 w-7 p-0 ${isFlagged ? 'text-red-700 hover:bg-red-100' : ''}`}
-                            onClick={handleCopy}
+                            onClick={() => {
+                                if (isLetterType && currentVersionContent) {
+                                    letterCopy.request(currentVersionContent, () => { void handleCopy(); });
+                                } else void handleCopy();
+                            }}
                             title="Copy to Clipboard"
                         >
                             <Copy className="h-4 w-4" />
@@ -274,6 +284,8 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                         </ReactMarkdown>
                     )}
                 </CardContent>
+
+                <LetterCopyWarning {...letterCopy} currentText={currentVersionContent ?? ''} />
 
                 {showHistory && (
                     <CardFooter className="flex-col items-start pt-0 pb-3 gap-2 border-t mt-2">

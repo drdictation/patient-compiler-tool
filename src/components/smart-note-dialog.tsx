@@ -1,5 +1,6 @@
 'use client';
 
+import { LetterCopyWarning, useLetterCopyWarning } from '@/components/letter-copy-warning';
 import { useState, useTransition, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -160,6 +161,7 @@ export function SmartNoteDialog({
     });
     const [generatedDocs, setGeneratedDocs] = useState<{ note?: string; letter?: string; patientSummary?: string }>({});
     const [letterWarnings, setLetterWarnings] = useState<string[]>([]);
+    const letterCopy = useLetterCopyWarning();
     const [copiedDoc, setCopiedDoc] = useState<'note' | 'letter' | 'patientSummary' | null>(null);
 
     const letterRiskMatches = useMemo(
@@ -1254,7 +1256,10 @@ export function SmartNoteDialog({
                                                         ? 'bg-red-100 border-red-400 text-red-800 hover:bg-red-200 font-semibold'
                                                         : 'bg-white'
                                                 }`}
-                                                onClick={() => handleCopyGenerated('letter', generatedDocs.letter)}
+                                                onClick={() => {
+                                                    const letter = generatedDocs.letter;
+                                                    if (letter) letterCopy.request(letter, () => { void handleCopyGenerated('letter', letter); });
+                                                }}
                                             >
                                                 {copiedDoc === 'letter' ? (
                                                     <Check className="h-3 w-3 text-green-600" />
@@ -1394,6 +1399,7 @@ export function SmartNoteDialog({
                         </div>
                     </DialogFooter>
                 )}
+                <LetterCopyWarning {...letterCopy} currentText={generatedDocs.letter ?? ''} />
             </DialogContent>
         </Dialog>
     );

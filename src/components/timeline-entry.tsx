@@ -1,5 +1,6 @@
 'use client';
 
+import { LetterCopyWarning, useLetterCopyWarning } from '@/components/letter-copy-warning';
 import { useState, useRef } from 'react';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -112,6 +113,8 @@ function generateSummary(encounter: Encounter): string {
 export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientName, allEncounters }: TimelineEntryProps) {
     const [isExpanded, setIsExpanded] = useState(isLatest);
     const [copiedNote, setCopiedNote] = useState(false);
+    const letterCopy = useLetterCopyWarning();
+    const [letterSnapshot, setLetterSnapshot] = useState('');
     const [copiedLetter, setCopiedLetter] = useState(false);
     const [copiedSummary, setCopiedSummary] = useState(false);
     const [copiedTranscript, setCopiedTranscript] = useState(false);
@@ -209,13 +212,12 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
         }
     };
 
-    const handleCopyLetter = async (e: React.MouseEvent) => {
+    const handleCopyLetter = (e: React.MouseEvent) => {
         e.stopPropagation(); // Prevent card expansion
-        const letterArtifact = encounter.artifacts.find(a => a.artifact_type === 'REFERRER_LETTER');
-        const latestLetterVersion = letterArtifact?.versions.find(v => v.version_number === letterArtifact.current_version) || letterArtifact?.versions[0];
-        const content = latestLetterVersion?.content || '';
-        
-        if (content) {
+        if (!letterContent) return;
+        letterCopy.request(letterContent, () => {
+            const content = letterContent;
+            setLetterSnapshot(content);
             setCopyTarget('letter');
             setTimeout(async () => {
                 try {
@@ -226,9 +228,10 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                     }
                 } finally {
                     setCopyTarget(null);
+                    setLetterSnapshot('');
                 }
             }, 50);
-        }
+        });
     };
 
     const handleCopySummary = async (e: React.MouseEvent) => {
@@ -461,12 +464,14 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                     </CardHeader>
                 </Card>
 
+                <LetterCopyWarning {...letterCopy} currentText={letterContent} />
+
                 {/* Hidden container for copying with rich formatting (rendered only on demand) */}
                 {copyTarget && (
                     <div style={{ position: 'absolute', left: '-9999px', top: '-9999px', opacity: 0, pointerEvents: 'none' }}>
                         <div ref={copyHiddenRef}>
                             <ReactMarkdown>
-                                {copyTarget === 'note' ? noteContent : copyTarget === 'letter' ? letterContent : summaryContent}
+                                {copyTarget === 'note' ? noteContent : copyTarget === 'letter' ? letterSnapshot : summaryContent}
                             </ReactMarkdown>
                         </div>
                     </div>
@@ -517,6 +522,7 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                 </CardHeader>
 
                 <CardContent className="py-4 px-4 space-y-4">
+                    <LetterCopyWarning {...letterCopy} currentText={letterContent} />
                     <div className="flex flex-wrap gap-2" aria-label="Copy encounter documents">
                         <Button variant="outline" size="sm" disabled={!letterContent} onClick={handleCopyLetter}>{letterContent ? (copiedLetter ? 'Letter Copied' : 'Copy Letter') : 'No letter'}</Button>
                         <Button variant="outline" size="sm" disabled={!noteContent} onClick={handleCopyNote}>{noteContent ? (copiedNote ? 'Note Copied' : 'Copy Note') : 'No note'}</Button>
@@ -524,7 +530,7 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                     </div>
                     {copyTarget && (
                         <div style={{ position: 'absolute', left: '-9999px', top: '-9999px', opacity: 0, pointerEvents: 'none' }}>
-                            <div ref={copyHiddenRef}><ReactMarkdown>{copyTarget === 'note' ? noteContent : copyTarget === 'letter' ? letterContent : summaryContent}</ReactMarkdown></div>
+                            <div ref={copyHiddenRef}><ReactMarkdown>{copyTarget === 'note' ? noteContent : copyTarget === 'letter' ? letterSnapshot : summaryContent}</ReactMarkdown></div>
                         </div>
                     )}
                     {/* REFERRER LETTERS */}

@@ -1,6 +1,7 @@
 
 'use client';
 
+import { LetterCopyWarning, useLetterCopyWarning } from '@/components/letter-copy-warning';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -14,13 +15,12 @@ import { Label } from "@/components/ui/label";
 import { PatientRowActions } from '@/components/patient-row-actions';
 import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, Zap, Plus, Sparkles, FileScan, ChevronDown, ChevronUp, Activity, ExternalLink, RefreshCw, Clock, AlertTriangle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useDebounce } from 'use-debounce';
 import ReactMarkdown from 'react-markdown';
 import { getLatestPatientArtifact, getBatchPatientArtifacts, getTodayRoster, saveTodayRoster, getPatientPriorNotes, PatientArtifactCacheItem } from '@/app/actions';
 import { isRosterExpired, formatRosterExpiryRemaining, getMelbourneDate } from '@/lib/date-time';
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
-import { scanLetterRiskPhrases, RiskPhraseMatch } from '@/lib/generation/letter-risk-phrases';
+import { scanLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
 import { SmartNoteDialog } from '@/components/smart-note-dialog';
 import { TodayListDialog } from '@/components/today-list-dialog';
 import { ReferralIntakeDialog } from '@/components/referral-intake-dialog';
@@ -61,7 +61,7 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
     const [loading, setLoading] = useState(false);
     const [copied, setCopied] = useState(false);
     const [markdownContent, setMarkdownContent] = useState<string | null>(null);
-    const [gateState, setGateState] = useState<{ content: string; matches: RiskPhraseMatch[] } | null>(null);
+    const letterCopy = useLetterCopyWarning();
     const hiddenRef = useRef<HTMLDivElement>(null);
 
     // If cachedContent is explicitly null, we know no artifact exists for this patient
@@ -167,15 +167,12 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
         }
 
         if (isLetter) {
-            const matches = scanLetterRiskPhrases(content);
-            if (matches.length > 0) {
-                setLoading(false);
-                setGateState({ content, matches });
-                return;
-            }
+            const letter = content;
+            setLoading(false);
+            letterCopy.request(letter, reviewed => performCopy(letter, reviewed));
+        } else {
+            performCopy(content);
         }
-
-        performCopy(content);
     };
 
     const Icon = type === 'INTERNAL_NOTE'
@@ -238,53 +235,8 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
                 )}
             </Button>
 
-            {/* Soft Gate Modal for Flagged Letters */}
-            {gateState && (
-                <Dialog open={true} onOpenChange={(open) => { if (!open) setGateState(null); }}>
-                    <DialogContent className="sm:max-w-lg" onClick={(e) => e.stopPropagation()}>
-                        <DialogHeader>
-                            <DialogTitle className="flex items-center gap-2 text-red-800">
-                                <AlertTriangle className="h-5 w-5 text-red-600" />
-                                Letter Flagged for Review
-                            </DialogTitle>
-                            <DialogDescription>
-                                This letter contains phrasing that may read awkwardly or reference unrecorded consultation details.
-                            </DialogDescription>
-                        </DialogHeader>
-                        <div className="space-y-2 max-h-60 overflow-y-auto py-1">
-                            {gateState.matches.map((m, idx) => (
-                                <div key={idx} className="rounded-lg border border-red-200 bg-red-50/70 p-2.5 text-xs space-y-1">
-                                    <div className="font-semibold text-red-900">{m.label}</div>
-                                    <div className="text-red-800 italic">&ldquo;{m.snippet}&rdquo;</div>
-                                </div>
-                            ))}
-                        </div>
-                        <DialogFooter className="gap-2 sm:gap-2">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => {
-                                    const content = gateState.content;
-                                    setGateState(null);
-                                    performCopy(content, true);
-                                }}
-                            >
-                                Copy Anyway
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="destructive"
-                                onClick={() => {
-                                    setGateState(null);
-                                    router.push(`/patient/${patientId}`);
-                                }}
-                            >
-                                Open Patient to Edit
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-            )}
+            <LetterCopyWarning {...letterCopy} currentText={cachedContent ?? undefined}
+                onEdit={() => router.push(`/patient/${patientId}`)} />
 
             {/* Hidden container for copying with rich formatting */}
             {markdownContent && (
