@@ -4,6 +4,8 @@ import { Calendar, ClipboardCheck } from 'lucide-react';
 import { TimelineEntry } from '@/components/timeline-entry';
 import { TranscriptsPanel } from '@/components/transcripts-panel';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
+import { AiConsentBadge } from '@/components/ai-consent-badge';
+import { detectAiConsentForTimeline } from '@/lib/ai-consent';
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
 import { PatientDetails, getPatientTimeline } from '@/lib/data';
 import ReactMarkdown from 'react-markdown';
@@ -48,9 +50,19 @@ export function PatientContentView({
     priorNotes = [],
 }: PatientContentViewProps) {
     const lastPlan = extractLastPlan(timeline);
+    const aiConsent = detectAiConsentForTimeline(timeline);
 
     return (
         <div className="max-w-5xl mx-auto px-4 lg:px-8 py-4 md:py-8 flex flex-col gap-6 md:gap-8 print:max-w-full print:px-0">
+            {aiConsent && (
+                <div className="flex items-center justify-between rounded-lg border border-slate-200/80 bg-white px-3.5 py-2 print:hidden">
+                    <span className="text-xs font-medium text-slate-600">
+                        AI Note-Taking Consent
+                        <span className="text-slate-400 ml-1.5 font-normal">({aiConsent.encounterDate})</span>
+                    </span>
+                    <AiConsentBadge result={aiConsent} dateLabel={aiConsent.encounterDate} />
+                </div>
+            )}
             <ClinicalSnapshotCard
                 priorNotes={priorNotes}
                 mode="page"

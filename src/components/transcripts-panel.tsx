@@ -8,6 +8,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { Search, ScrollText, Mic, Copy, Check, Calendar, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { toast } from 'sonner';
+import { AiConsentBadge } from '@/components/ai-consent-badge';
+import { detectAiConsentForEncounter } from '@/lib/ai-consent';
 
 interface SourceRecord {
     id: string;
@@ -146,6 +148,7 @@ export function TranscriptsPanel({ patientName, timeline }: TranscriptsPanelProp
                                 const transcriptArt = encounter.artifacts.find(a => a.artifact_type === 'RAW_TRANSCRIPT');
                                 const latestVersion = transcriptArt?.versions.find(v => v.version_number === transcriptArt.current_version) || transcriptArt?.versions[0];
                                 const transcriptContent = latestVersion?.content || '';
+                                const consentResult = detectAiConsentForEncounter(encounter);
                                 const isExpanded = expandedIds.has(encounter.id);
 
                                 return (
@@ -154,6 +157,7 @@ export function TranscriptsPanel({ patientName, timeline }: TranscriptsPanelProp
                                             <div className="flex items-center gap-2">
                                                 <Calendar className="h-4 w-4 text-indigo-500" />
                                                 <span className="text-sm font-semibold text-slate-800">{formattedDate}</span>
+                                                {consentResult && <AiConsentBadge result={consentResult} dateLabel={formattedDate} />}
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 {transcriptContent && (
