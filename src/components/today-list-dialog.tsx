@@ -36,6 +36,7 @@ interface TodayListDialogProps {
     onOpenChange: (open: boolean) => void;
     patients: PatientMatchOption[];
     selectedIds: string[];
+    initialScreenshot?: File | null;
     onSaveList: (ids: string[]) => void;
 }
 
@@ -46,6 +47,7 @@ export function TodayListDialog({
     onOpenChange,
     patients,
     selectedIds,
+    initialScreenshot,
     onSaveList
 }: TodayListDialogProps) {
     const router = useRouter();
@@ -65,6 +67,7 @@ export function TodayListDialog({
     const fileInputRef = useRef<HTMLInputElement>(null);
     const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const processedInitialScreenshot = useRef<File | null>(null);
 
     // Synchronize currentIds with selectedIds on open
     useEffect(() => {
@@ -242,6 +245,12 @@ export function TodayListDialog({
 
         await processScreenshotWithVision(file);
     }, [appendResolutions, processScreenshotWithVision]);
+
+    useEffect(() => {
+        if (!open || !initialScreenshot || processedInitialScreenshot.current === initialScreenshot) return;
+        processedInitialScreenshot.current = initialScreenshot;
+        void processScreenshot(initialScreenshot);
+    }, [open, initialScreenshot, processScreenshot]);
 
     // Smart clipboard paste: prefer structured text (regex $0) over image (Vision)
     useEffect(() => {

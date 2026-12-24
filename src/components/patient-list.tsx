@@ -1,6 +1,7 @@
 
 'use client';
 
+import { LetterCopyWarning, useLetterCopyWarning } from '@/components/letter-copy-warning';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -14,13 +15,12 @@ import { Label } from "@/components/ui/label";
 import { PatientRowActions } from '@/components/patient-row-actions';
 import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useDebounce } from 'use-debounce';
 import ReactMarkdown from 'react-markdown';
 import { getLatestPatientArtifact, getBatchPatientArtifacts, getTodayRoster, saveTodayRoster, getPatientPriorNotes, PatientArtifactCacheItem } from '@/app/actions';
 import { isRosterExpired, formatRosterExpiryRemaining, getMelbourneDate } from '@/lib/date-time';
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
-import { scanLetterRiskPhrases, RiskPhraseMatch } from '@/lib/generation/letter-risk-phrases';
+import { scanLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
 import { SmartNoteDialog } from '@/components/smart-note-dialog';
 import { QuickNoteDialog } from '@/components/quick-note-dialog';
 import { TodayListDialog } from '@/components/today-list-dialog';
@@ -64,7 +64,7 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
     const [loading, setLoading] = useState(false);
     const [copied, setCopied] = useState(false);
     const [markdownContent, setMarkdownContent] = useState<string | null>(null);
-    const [gateState, setGateState] = useState<{ content: string; matches: RiskPhraseMatch[] } | null>(null);
+    const letterCopy = useLetterCopyWarning();
     const hiddenRef = useRef<HTMLDivElement>(null);
 
     // If cachedContent is explicitly null, we know no artifact exists for this patient
@@ -170,15 +170,12 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
         }
 
         if (isLetter) {
-            const matches = scanLetterRiskPhrases(content);
-            if (matches.length > 0) {
-                setLoading(false);
-                setGateState({ content, matches });
-                return;
-            }
+            const letter = content;
+            setLoading(false);
+            letterCopy.request(letter, reviewed => performCopy(letter, reviewed));
+        } else {
+            performCopy(content);
         }
-
-        performCopy(content);
     };
 
     const Icon = type === 'INTERNAL_NOTE'
@@ -241,53 +238,8 @@ function QuickCopyButton({ patientId, type, label, cachedContent, artifactDate, 
                 )}
             </Button>
 
-            {/* Soft Gate Modal for Flagged Letters */}
-            {gateState && (
-                <Dialog open={true} onOpenChange={(open) => { if (!open) setGateState(null); }}>
-                    <DialogContent className="sm:max-w-lg" onClick={(e) => e.stopPropagation()}>
-                        <DialogHeader>
-                            <DialogTitle className="flex items-center gap-2 text-red-800">
-                                <AlertTriangle className="h-5 w-5 text-red-600" />
-                                Letter Flagged for Review
-                            </DialogTitle>
-                            <DialogDescription>
-                                This letter contains phrasing that may read awkwardly or reference unrecorded consultation details.
-                            </DialogDescription>
-                        </DialogHeader>
-                        <div className="space-y-2 max-h-60 overflow-y-auto py-1">
-                            {gateState.matches.map((m, idx) => (
-                                <div key={idx} className="rounded-lg border border-red-200 bg-red-50/70 p-2.5 text-xs space-y-1">
-                                    <div className="font-semibold text-red-900">{m.label}</div>
-                                    <div className="text-red-800 italic">&ldquo;{m.snippet}&rdquo;</div>
-                                </div>
-                            ))}
-                        </div>
-                        <DialogFooter className="gap-2 sm:gap-2">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => {
-                                    const content = gateState.content;
-                                    setGateState(null);
-                                    performCopy(content, true);
-                                }}
-                            >
-                                Copy Anyway
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="destructive"
-                                onClick={() => {
-                                    setGateState(null);
-                                    router.push(`/patient/${patientId}`);
-                                }}
-                            >
-                                Open Patient to Edit
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-            )}
+            <LetterCopyWarning {...letterCopy} currentText={cachedContent ?? undefined}
+                onEdit={() => router.push(`/patient/${patientId}`)} />
 
             {/* Hidden container for copying with rich formatting */}
             {markdownContent && (
@@ -343,8 +295,12 @@ export function PatientList({
         hasValidInitialRoster ? 'today' : 'all'
     );
     const [isTodayDialogOpen, setIsTodayDialogOpen] = useState(false);
+    const [todayScreenshot, setTodayScreenshot] = useState<File | null>(null);
+    const readingTodayClipboard = useRef(false);
     const [isReferralIntakeOpen, setIsReferralIntakeOpen] = useState(false);
     const [activeQuickNotePatient, setActiveQuickNotePatient] = useState<{ id: string; name: string } | null>(null);
+    const [pastedReferralImage, setPastedReferralImage] = useState<File | null>(null);
+    const [expandedPatientId, setExpandedPatientId] = useState<string | null>(null);
     const [artifactCache, setArtifactCache] = useState<Record<string, PatientArtifactCacheItem>>({});
     const artifactCacheRef = useRef(artifactCache);
     artifactCacheRef.current = artifactCache;
@@ -768,7 +724,7 @@ export function PatientList({
         });
     };
 
-    const handlePatientPrepped = (patientId: string, displayName: string, prepNote: string) => {
+    const handlePatientPrepped = (patientId: string) => {
         // Add to today list if not already present
         if (!todayPatientIds.includes(patientId)) {
             const updated = [patientId, ...todayPatientIds];
@@ -784,36 +740,67 @@ export function PatientList({
             saveTodayRoster(updated).catch(() => {});
         }
 
-        // Cache the prep note
-        setArtifactCache(prev => {
-            const next = {
-                ...prev,
-                [patientId]: {
-                    ...prev[patientId],
-                    internalNote: prepNote
-                }
-            };
-            try {
-                localStorage.setItem('pct_today_artifact_cache', JSON.stringify(next));
-            } catch (e) {
-                console.error(e);
-            }
-            return next;
-        });
-
         // Switch to today view
         setViewMode('today');
         router.refresh();
     };
 
+    const openTodayScreenshot = (image: File) => {
+        setTodayScreenshot(image);
+        setIsTodayDialogOpen(true);
+    };
+
+    const handleTodayScreenshotPaste = (event: React.ClipboardEvent<HTMLButtonElement>) => {
+        const image = Array.from(event.clipboardData.items)
+            .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+            .map(item => item.getAsFile())
+            .find((file): file is File => file !== null)
+            ?? Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
+        if (!image) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openTodayScreenshot(image);
+    };
+
+    const handleTodayScreenshotClick = async () => {
+        if (readingTodayClipboard.current) return;
+        const pasteHint = "Copy a schedule screenshot, then press Cmd+V or Ctrl+V on Paste Schedule.";
+        if (!navigator.clipboard?.read) {
+            toast.info(pasteHint);
+            return;
+        }
+
+        readingTodayClipboard.current = true;
+        try {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+                const imageType = item.types.find(type => type.startsWith('image/'));
+                if (!imageType) continue;
+                const blob = await item.getType(imageType);
+                const extension = imageType === 'image/jpeg' ? 'jpg' : imageType.split('/')[1];
+                openTodayScreenshot(new File([blob], `schedule.${extension}`, { type: imageType }));
+                return;
+            }
+            toast.info(pasteHint);
+        } catch {
+            toast.info(pasteHint);
+        } finally {
+            readingTodayClipboard.current = false;
+        }
+    };
+
     // Global paste listener on Today's tab
     useEffect(() => {
         const handleGlobalPaste = (e: ClipboardEvent) => {
-            if (viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient || !!activeQuickNotePatient) return;
+            if (e.defaultPrevented || viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient || !!activeQuickNotePatient) return;
             const items = e.clipboardData?.items;
             if (!items) return;
             for (let i = 0; i < items.length; i++) {
                 if (items[i].type.startsWith('image/')) {
+                    const image = items[i].getAsFile();
+                    if (!image) continue;
+                    e.preventDefault();
+                    setPastedReferralImage(image);
                     setIsReferralIntakeOpen(true);
                     break;
                 }
@@ -1014,7 +1001,7 @@ export function PatientList({
                     </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     <Button
                         size="sm"
                         variant="outline"
@@ -1034,6 +1021,19 @@ export function PatientList({
                     >
                         <FileScan className="h-3.5 w-3.5" />
                         <span>Paste Referral</span>
+                    </Button>
+
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleTodayScreenshotClick}
+                        onPaste={handleTodayScreenshotPaste}
+                        title="Paste an appointment screenshot from the clipboard"
+                        className="h-8 px-3 gap-1.5 text-xs font-semibold border-indigo-200 text-indigo-700"
+                    >
+                        <ClipboardList className="h-3.5 w-3.5" />
+                        <span>Paste Schedule</span>
                     </Button>
 
                     <Button
@@ -1670,7 +1670,11 @@ export function PatientList({
             {/* Today's List Configuration Dialog */}
             <TodayListDialog
                 open={isTodayDialogOpen}
-                onOpenChange={setIsTodayDialogOpen}
+                onOpenChange={(open) => {
+                    setIsTodayDialogOpen(open);
+                    if (!open) setTodayScreenshot(null);
+                }}
+                initialScreenshot={todayScreenshot}
                 patients={allPatients.length > 0 ? allPatients : initialPatients}
                 selectedIds={todayPatientIds}
                 onSaveList={handleSaveTodayList}
@@ -1679,7 +1683,8 @@ export function PatientList({
             {/* Referral Screenshot Intake Dialog */}
             <ReferralIntakeDialog
                 isOpen={isReferralIntakeOpen}
-                onClose={() => setIsReferralIntakeOpen(false)}
+                initialImage={pastedReferralImage}
+                onClose={() => { setIsReferralIntakeOpen(false); setPastedReferralImage(null); }}
                 onPatientPrepped={handlePatientPrepped}
             />
         </div>
