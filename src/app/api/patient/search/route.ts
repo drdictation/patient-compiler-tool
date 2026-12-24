@@ -1,6 +1,6 @@
 
 import { NextResponse } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import { getAllPatientDirectory } from '@/lib/data';
 import { isAuthenticated } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -11,21 +11,29 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const query = searchParams.get('q');
+    const query = searchParams.get('q')?.trim().toLowerCase();
 
-    if (!query || query.trim().length < 2) {
+    if (!query || query.length < 2) {
         return NextResponse.json({ patients: [] });
     }
 
-    const { data, error } = await supabase
-        .from('canonical_patient')
-        .select('id, display_name, date_of_birth')
-        .or(`display_name.ilike.%${query}%,normalized_name.ilike.%${query}%`)
-        .limit(10);
+    try {
+        const directory = await getAllPatientDirectory();
+        const matches = directory
+            .filter((p) =>
+                p.display_name.toLowerCase().includes(query) ||
+                p.normalized_name.toLowerCase().includes(query) ||
+                (p.referring_doctor && p.referring_doctor.toLowerCase().includes(query))
+            )
+            .slice(0, 10)
+            .map((p) => ({
+                id: p.id,
+                display_name: p.display_name,
+                date_of_birth: p.date_of_birth ?? null,
+            }));
 
-    if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json({ patients: matches });
+    } catch (err: any) {
+        return NextResponse.json({ error: err.message || 'Search failed' }, { status: 500 });
     }
-
-    return NextResponse.json({ patients: data });
 }

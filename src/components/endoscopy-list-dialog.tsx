@@ -17,17 +17,19 @@ import {
     DialogTrigger,
 } from "@/components/ui/dialog";
 import { 
-    ClipboardList, Users, Check, Copy, Printer, Loader2, Search, X, Sparkles 
+    ClipboardList, Users, Check, Copy, Printer, Loader2, Search, X, Sparkles, AlertTriangle, AlertCircle
 } from 'lucide-react';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
+import {
+    matchScheduleEntries,
+    MatchResolution,
+    parseScheduleText,
+    PatientMatchOption,
+} from '@/lib/schedule-parser';
 
 interface EndoscopyListDialogProps {
-    patients: Array<{
-        id: string;
-        display_name: string;
-        normalized_name: string;
-    }>;
+    patients: PatientMatchOption[];
 }
 
 export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
@@ -35,6 +37,8 @@ export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [pasteArea, setPasteArea] = useState('');
+    const [reviewItems, setReviewItems] = useState<MatchResolution[]>([]);
+    const [unparsedLines, setUnparsedLines] = useState<string[]>([]);
     const [isGenerating, startTransition] = useTransition();
     const [briefingReport, setBriefingReport] = useState<string | null>(null);
     const [isCopied, setIsCopied] = useState(false);
@@ -46,41 +50,61 @@ export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
         );
     };
 
-    // Auto-match names from typed/pasted text schedule list
+    // Auto-match names from typed/pasted text schedule list using deterministic regex + identifier checks
     const handleAutoMatch = () => {
         if (!pasteArea.trim()) {
             toast.error('Please paste or type some patient names');
             return;
         }
 
-        const lines = pasteArea
-            .split('\n')
-            .map(l => l.trim().toLowerCase())
-            .filter(Boolean);
+        const parsed = parseScheduleText(pasteArea);
+        setUnparsedLines(parsed.unparsedLines);
 
-        const newlyMatchedIds: string[] = [];
+        if (parsed.entries.length === 0) {
+            setReviewItems([]);
+            toast.error('No structured patient names detected. Check formatting.');
+            return;
+        }
 
-        lines.forEach(line => {
-            // Find a matching patient in the database
-            const match = patients.find(p => {
-                const displayNameLower = p.display_name.toLowerCase();
-                const normalizedName = p.normalized_name.toLowerCase();
-                return displayNameLower.includes(line) || normalizedName.includes(line) || line.includes(displayNameLower);
-            });
+        const resolutions = matchScheduleEntries(parsed.entries, patients);
+        const exactIds = resolutions
+            .filter(r => r.status === 'exact' && r.selectedPatientId)
+            .map(r => r.selectedPatientId as string);
+        const needsReview = resolutions.filter(r => r.status !== 'exact');
 
-            if (match && !newlyMatchedIds.includes(match.id)) {
-                newlyMatchedIds.push(match.id);
-            }
-        });
+        if (exactIds.length > 0) {
+            setSelectedIds(prev => Array.from(new Set([...prev, ...exactIds])));
+        }
+        setReviewItems(needsReview);
 
-        if (newlyMatchedIds.length === 0) {
+        if (exactIds.length === 0 && needsReview.length === 0) {
             toast.error('No matching patients found in database. Check spelling.');
             return;
         }
 
-        setSelectedIds(prev => Array.from(new Set([...prev, ...newlyMatchedIds])));
-        toast.success(`Auto-matched & checked ${newlyMatchedIds.length} patient(s)!`);
+        const summaryParts = [`${exactIds.length} exact`];
+        if (needsReview.length > 0) summaryParts.push(`${needsReview.length} need review`);
+        if (parsed.unparsedLines.length > 0) summaryParts.push(`${parsed.unparsedLines.length} unparsed`);
+        toast.success(`Parsed ${parsed.entries.length} patient(s) (${summaryParts.join(', ')})`);
         setPasteArea('');
+    };
+
+    const handleSelectReviewCandidate = (index: number, patientId: string) => {
+        const prevSelected = reviewItems[index]?.selectedPatientId;
+        if (prevSelected) {
+            setSelectedIds(prev => prev.filter(id => id !== prevSelected));
+        }
+        if (patientId) {
+            setSelectedIds(prev => Array.from(new Set([...prev, patientId])));
+        }
+        setReviewItems(prev => {
+            const next = [...prev];
+            next[index] = {
+                ...next[index],
+                selectedPatientId: patientId || null,
+            };
+            return next;
+        });
     };
 
     // Call Endoscopy Briefing API endpoint
@@ -103,9 +127,10 @@ export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
 
                 setBriefingReport(data.briefing);
                 toast.success('Endoscopy List Briefing created successfully!');
-            } catch (e: any) {
+            } catch (e: unknown) {
                 console.error(e);
-                toast.error(`Briefing failed: ${e.message}`);
+                const message = e instanceof Error ? e.message : 'Unknown error';
+                toast.error(`Briefing failed: ${message}`);
             }
         });
     };
@@ -128,6 +153,8 @@ export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
         setSearchQuery('');
         setSelectedIds([]);
         setPasteArea('');
+        setReviewItems([]);
+        setUnparsedLines([]);
         setBriefingReport(null);
         setIsCopied(false);
     };
@@ -300,6 +327,81 @@ export function EndoscopyListDialog({ patients }: EndoscopyListDialogProps) {
                                     >
                                         Auto-Match Names
                                     </Button>
+
+                                    {(reviewItems.length > 0 || unparsedLines.length > 0) && (
+                                        <div className="mt-3 border border-amber-200 rounded-md bg-amber-50/60 p-2 space-y-2 max-h-36 overflow-y-auto text-xs">
+                                            <div className="flex items-center justify-between font-semibold text-amber-900">
+                                                <span className="flex items-center gap-1">
+                                                    <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
+                                                    Review Needed ({reviewItems.length + unparsedLines.length})
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setReviewItems([]);
+                                                        setUnparsedLines([]);
+                                                    }}
+                                                    className="text-[11px] text-amber-700 hover:underline"
+                                                >
+                                                    Dismiss
+                                                </button>
+                                            </div>
+
+                                            {reviewItems.map((item, idx) => (
+                                                <div
+                                                    key={idx}
+                                                    className={`p-1.5 rounded border bg-white space-y-1 ${
+                                                        item.status === 'conflict'
+                                                            ? 'border-orange-300'
+                                                            : item.status === 'ambiguous'
+                                                            ? 'border-amber-200'
+                                                            : 'border-rose-200'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-1">
+                                                        <span className="font-semibold text-slate-800 truncate">
+                                                            {item.entry.fullDisplayName}
+                                                        </span>
+                                                        {item.entry.identifiers?.dob && (
+                                                            <span className="text-[10px] font-mono text-slate-500">
+                                                                {item.entry.identifiers.dob}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {item.status === 'conflict' && (
+                                                        <div className="text-[10px] text-orange-800 flex items-center gap-1 font-medium">
+                                                            <AlertTriangle className="h-3 w-3 text-orange-600 flex-shrink-0" />
+                                                            <span>{item.conflictReason}</span>
+                                                        </div>
+                                                    )}
+                                                    {item.status === 'new' ? (
+                                                        <div className="text-[10px] text-rose-700 font-medium">
+                                                            Not found in database
+                                                        </div>
+                                                    ) : (
+                                                        <select
+                                                            value={item.selectedPatientId || ''}
+                                                            onChange={(e) => handleSelectReviewCandidate(idx, e.target.value)}
+                                                            className="w-full text-[11px] bg-white border border-slate-200 rounded p-1 text-slate-800"
+                                                        >
+                                                            <option value="">-- Choose patient --</option>
+                                                            {item.candidates.map(c => (
+                                                                <option key={c.id} value={c.id}>
+                                                                    {c.display_name}{c.date_of_birth ? ` (DOB: ${c.date_of_birth})` : ''}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+                                                </div>
+                                            ))}
+
+                                            {unparsedLines.length > 0 && (
+                                                <div className="text-[10px] text-amber-800 font-mono">
+                                                    Unparsed: {unparsedLines.join(' | ')}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 

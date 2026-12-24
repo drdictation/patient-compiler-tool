@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { revalidatePath } from 'next/cache';
 import { supabase } from '@/lib/supabase';
+import { invalidatePatientCache } from '@/lib/server-cache';
 import {
   exportFileAsPdf,
   getDriveClient,
@@ -197,6 +198,7 @@ export async function linkGeniePatient(
     return { ok: false, error: error.message || 'Failed to save Genie link.' };
   }
 
+  invalidatePatientCache(patientId);
   revalidatePath(`/patient/${patientId}`);
   return { ok: true };
 }

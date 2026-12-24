@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
 import { estimateLLMCost, logLLMCall } from '@/lib/llm';
+import { normalizeMedicareNumber, normalizeScheduleDob, SchedulePatientEntry } from '@/lib/schedule-parser';
 
 export const maxDuration = 60;
 
@@ -16,6 +17,8 @@ Extract all scheduled patients and return strictly valid JSON matching this sche
       "surname": "string (e.g. 'WHITE', 'STOKES')",
       "firstName": "string (e.g. 'Christopher', 'Brayden')",
       "fullDisplayName": "string (Formatted as 'Firstname Lastname' in title case, e.g. 'Christopher White', 'Brayden Stokes')",
+      "dob": "string or null (YYYY-MM-DD if shown in image, otherwise null)",
+      "medicare": "string or null (10 or 11 digit Medicare number if shown in image, otherwise null)",
       "notes": "string or null (e.g. '$245 rv in 3.5 months', 'aged pensioner rate')"
     }
   ]
@@ -26,6 +29,7 @@ Guidelines:
 - Rows usually start with SURNAME (in ALL CAPS or title case) followed by First Name.
 - Ignore generic clinic header text, doctor names ('CHAMARA', 'EAST MELB'), or appointment type watermarks ('TELEHEALTH VIDEO', 'PHONE').
 - In fullDisplayName, format cleanly as "Firstname Lastname" (e.g. 'Holly McCarthy', 'Florence Kant', 'Andrew Goldberg').
+- Only include dob or medicare when explicitly visible on that patient's row.
 - Return ONLY valid JSON.
 `;
 
@@ -58,7 +62,7 @@ export async function POST(request: Request) {
             if (!body.imageBase64) {
                 return NextResponse.json({ error: 'Missing imageBase64 payload' }, { status: 400 });
             }
-            let rawStr = body.imageBase64;
+            const rawStr = body.imageBase64;
             if (rawStr.startsWith('data:')) {
                 const match = rawStr.match(/^data:([^;]+);base64,(.+)$/);
                 if (match) {
@@ -71,6 +75,13 @@ export async function POST(request: Request) {
                 base64Data = rawStr;
             }
             if (body.mimeType) mimeType = body.mimeType;
+        }
+
+        if (!mimeType || !mimeType.toLowerCase().startsWith('image/')) {
+            return NextResponse.json(
+                { error: 'Gemini Vision schedule intake only accepts image files (PNG, JPG, WebP).' },
+                { status: 400 }
+            );
         }
 
         if (!base64Data || base64Data.trim().length === 0) {
@@ -122,12 +133,48 @@ export async function POST(request: Request) {
             throw new Error('Gemini returned an empty candidate response');
         }
 
+        interface RawVisionPatient {
+            rawText?: string;
+            surname?: string;
+            firstName?: string;
+            fullDisplayName?: string;
+            dob?: string | null;
+            medicare?: string | null;
+            notes?: string | null;
+            identifiers?: {
+                dob?: string | null;
+                medicare?: string | null;
+            };
+        }
+
         const parsed = JSON.parse(rawJsonText);
-        const patients = Array.isArray(parsed.patients) ? parsed.patients : [];
+        const rawPatients: RawVisionPatient[] = Array.isArray(parsed.patients) ? parsed.patients : [];
+        const patients: SchedulePatientEntry[] = rawPatients.map((p) => {
+            const dob = normalizeScheduleDob(p?.dob ?? p?.identifiers?.dob, { allowRecentYear: true });
+            const medicare = normalizeMedicareNumber(p?.medicare ?? p?.identifiers?.medicare);
+            const hasIdentifier = Boolean(dob || medicare);
+            return {
+                rawText: String(p?.rawText || p?.fullDisplayName || ''),
+                surname: String(p?.surname || ''),
+                firstName: String(p?.firstName || ''),
+                fullDisplayName: String(p?.fullDisplayName || ''),
+                notes: p?.notes ?? null,
+                ...(hasIdentifier
+                    ? {
+                          identifiers: {
+                              dob,
+                              rawDob: p?.dob ?? null,
+                              medicare,
+                          },
+                      }
+                    : {}),
+            };
+        });
 
         return NextResponse.json({ success: true, patients });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Schedule OCR error:', error);
-        return NextResponse.json({ error: error.message || 'Failed to parse schedule' }, { status: 500 });
+        const message = error instanceof Error ? error.message : 'Failed to parse schedule';
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

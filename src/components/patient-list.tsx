@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { PatientRowActions } from '@/components/patient-row-actions';
-import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, Zap, Plus, Sparkles, FileScan, ChevronDown, ChevronUp, Activity, ExternalLink, RefreshCw, Clock, AlertTriangle } from 'lucide-react';
+import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useDebounce } from 'use-debounce';
@@ -22,6 +22,7 @@ import { isRosterExpired, formatRosterExpiryRemaining, getMelbourneDate } from '
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
 import { scanLetterRiskPhrases, RiskPhraseMatch } from '@/lib/generation/letter-risk-phrases';
 import { SmartNoteDialog } from '@/components/smart-note-dialog';
+import { QuickNoteDialog } from '@/components/quick-note-dialog';
 import { TodayListDialog } from '@/components/today-list-dialog';
 import { ReferralIntakeDialog } from '@/components/referral-intake-dialog';
 
@@ -36,6 +37,8 @@ interface Patient {
     // New fields
     referring_doctor?: string | null;
     next_recall_date?: string | null;
+    date_of_birth?: string | null;
+    medicare_number?: string | null;
     suggested_items_count?: number;
     pending_task_count?: number;
 }
@@ -315,9 +318,8 @@ export function PatientList({
     const router = useRouter();
     const searchParams = useSearchParams();
 
-    // URL State
+    // URL-free instant client state (0ms search/filter/sort)
     const [search, setSearch] = useState(searchParams.get('search') || '');
-    const [debouncedSearch] = useDebounce(search, 500);
     const [sort, setSort] = useState(searchParams.get('sort') || 'last_seen');
     const [filterRecall, setFilterRecall] = useState(searchParams.get('filter_recall') === 'true');
     const [filterSuggested, setFilterSuggested] = useState(searchParams.get('filter_suggested') === 'true');
@@ -342,7 +344,7 @@ export function PatientList({
     );
     const [isTodayDialogOpen, setIsTodayDialogOpen] = useState(false);
     const [isReferralIntakeOpen, setIsReferralIntakeOpen] = useState(false);
-    const [expandedPatientId, setExpandedPatientId] = useState<string | null>(null);
+    const [activeQuickNotePatient, setActiveQuickNotePatient] = useState<{ id: string; name: string } | null>(null);
     const [artifactCache, setArtifactCache] = useState<Record<string, PatientArtifactCacheItem>>({});
     const artifactCacheRef = useRef(artifactCache);
     artifactCacheRef.current = artifactCache;
@@ -418,8 +420,11 @@ export function PatientList({
             console.error('Failed to load today patient data from localStorage', e);
         }
 
-        // Cross-device sync function
+        // Cross-device sync function (throttled; skips initial mount duplicate since SSR already fetched roster)
+        let lastSyncMs = Date.now();
         const syncWithServer = () => {
+            if (Date.now() - lastSyncMs < 15_000) return;
+            lastSyncMs = Date.now();
             getTodayRoster().then(serverRoster => {
                 const serverIds = serverRoster.patientIds || [];
                 const serverUpdatedAt = serverRoster.updatedAt;
@@ -446,7 +451,10 @@ export function PatientList({
             });
         };
 
-        syncWithServer();
+        // If SSR returned no roster but localStorage has a valid one, push it up once.
+        if (!hasValidInitialRoster && localIds.length > 0 && localUpdatedAt && !isRosterExpired(localUpdatedAt)) {
+            saveTodayRoster(localIds).catch(() => {});
+        }
 
         // Listen for tab focus / mobile browser foreground events to immediately pull roster changes from other devices
         const handleVisibilityChange = () => {
@@ -519,6 +527,63 @@ export function PatientList({
                 setIsPreFetching(false);
             });
     }, [todayPatientIds]);
+
+    // Background prefetch of Today's List patient routes for near-instant opens
+    useEffect(() => {
+        if (todayPatientIds.length === 0) return;
+        const targets = todayPatientIds.slice(0, 12);
+        let index = 0;
+        let cancelled = false;
+        const timer = setInterval(() => {
+            if (cancelled || index >= targets.length) {
+                clearInterval(timer);
+                return;
+            }
+            const id = targets[index++];
+            try {
+                router.prefetch(`/patient/${id}`);
+            } catch {
+                // ignore prefetch errors
+            }
+        }, 150);
+        return () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+    }, [todayPatientIds, router]);
+
+    // Update artifactCache when a background AI job finishes
+    useEffect(() => {
+        const handler = (event: Event) => {
+            const custom = event as CustomEvent<{
+                patientId: string;
+                note?: string;
+                letter?: string;
+                summary?: string;
+            }>;
+            if (!custom.detail?.patientId) return;
+            const { patientId, note, letter, summary } = custom.detail;
+            setArtifactCache(prev => {
+                const next = {
+                    ...prev,
+                    [patientId]: {
+                        ...prev[patientId],
+                        internalNote: note ?? prev[patientId]?.internalNote,
+                        referrerLetter: letter ?? prev[patientId]?.referrerLetter,
+                        patientSummary: summary ?? prev[patientId]?.patientSummary,
+                    }
+                };
+                try {
+                    localStorage.setItem('pct_today_artifact_cache', JSON.stringify(next));
+                } catch {
+                    // ignore quota issues
+                }
+                return next;
+            });
+        };
+        window.addEventListener('pct:ai-job-artifact', handler);
+        return () => window.removeEventListener('pct:ai-job-artifact', handler);
+    }, []);
 
     const handleManualSync = async () => {
         setIsPreFetching(true);
@@ -684,6 +749,25 @@ export function PatientList({
         router.refresh();
     };
 
+    const handleQuickNoteSaved = (patientId: string, saved: { content: string; date: string }) => {
+        setArtifactCache(prev => {
+            const next = {
+                ...prev,
+                [patientId]: {
+                    ...prev[patientId],
+                    internalNote: saved.content,
+                    internalNoteDate: saved.date,
+                }
+            };
+            try {
+                localStorage.setItem('pct_today_artifact_cache', JSON.stringify(next));
+            } catch (e) {
+                console.error(e);
+            }
+            return next;
+        });
+    };
+
     const handlePatientPrepped = (patientId: string, displayName: string, prepNote: string) => {
         // Add to today list if not already present
         if (!todayPatientIds.includes(patientId)) {
@@ -717,16 +801,15 @@ export function PatientList({
             return next;
         });
 
-        // Switch to today view and expand newly prepped patient
+        // Switch to today view
         setViewMode('today');
-        setExpandedPatientId(patientId);
         router.refresh();
     };
 
     // Global paste listener on Today's tab
     useEffect(() => {
         const handleGlobalPaste = (e: ClipboardEvent) => {
-            if (viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient) return;
+            if (viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient || !!activeQuickNotePatient) return;
             const items = e.clipboardData?.items;
             if (!items) return;
             for (let i = 0; i < items.length; i++) {
@@ -739,7 +822,7 @@ export function PatientList({
 
         window.addEventListener('paste', handleGlobalPaste);
         return () => window.removeEventListener('paste', handleGlobalPaste);
-    }, [viewMode, isTodayDialogOpen, isReferralIntakeOpen, activeRecordPatient]);
+    }, [viewMode, isTodayDialogOpen, isReferralIntakeOpen, activeRecordPatient, activeQuickNotePatient]);
 
     // Directory lookup to resolve patients on today's list even when initialPatients is filtered
     const patientLookup = useMemo(() => {
@@ -749,51 +832,71 @@ export function PatientList({
         return map;
     }, [allPatients, initialPatients]);
 
-    // Filter and order patients for display
-    const todayPatients = todayPatientIds
-        .map(id => patientLookup.get(id))
-        .filter((p): p is Patient => !!p);
+    // Filter and order patients for display — 100% client-side (0ms, no DB reload)
+    const todayPatients = useMemo(() => (
+        todayPatientIds
+            .map(id => patientLookup.get(id))
+            .filter((p): p is Patient => !!p)
+    ), [todayPatientIds, patientLookup]);
     const sortedTodayPatients = todayPatients;
 
-    const displayedPatients = viewMode === 'today'
-        ? sortedTodayPatients.filter(p => {
-            if (!search) return true;
-            const q = search.toLowerCase();
-            return (
-                p.display_name.toLowerCase().includes(q) ||
-                p.normalized_name.toLowerCase().includes(q) ||
-                (p.referring_doctor && p.referring_doctor.toLowerCase().includes(q))
-            );
-        })
-        : initialPatients;
+    const displayedPatients = useMemo(() => {
+        const source = viewMode === 'today' ? sortedTodayPatients : initialPatients;
+        const q = search.trim().toLowerCase();
+        const todayStr = filterRecall ? new Date().toISOString().split('T')[0] : '';
+        let thirtyDaysStr = '';
+        if (filterRecall) {
+            const thirtyDays = new Date();
+            thirtyDays.setDate(thirtyDays.getDate() + 30);
+            thirtyDaysStr = thirtyDays.toISOString().split('T')[0];
+        }
 
-    const createQueryString = useCallback((name: string, value: string) => {
-        const params = new URLSearchParams(searchParams.toString());
-        if (value) params.set(name, value);
-        else params.delete(name);
-        return params.toString();
-    }, [searchParams]);
+        const filtered = source.filter(p => {
+            if (q) {
+                const matchesSearch =
+                    p.display_name.toLowerCase().includes(q) ||
+                    p.normalized_name.toLowerCase().includes(q) ||
+                    (p.referring_doctor && p.referring_doctor.toLowerCase().includes(q));
+                if (!matchesSearch) return false;
+            }
+            if (filterRecall && viewMode !== 'today') {
+                if (!p.next_recall_date || p.next_recall_date < todayStr || p.next_recall_date > thirtyDaysStr) {
+                    return false;
+                }
+            }
+            if (filterSuggested && viewMode !== 'today') {
+                const hasSuggested = (p.suggested_items_count || 0) > 0 || (p.pending_task_count || 0) > 0;
+                if (!hasSuggested) return false;
+            }
+            return true;
+        });
 
-    // Sync Search to URL
-    useEffect(() => {
-        const params = new URLSearchParams(searchParams.toString());
-        if (debouncedSearch) params.set('search', debouncedSearch);
-        else params.delete('search');
-        router.replace(`/?${params.toString()}`, { scroll: false });
-    }, [debouncedSearch, router, searchParams]); // searchParams in dep array might loop? No, default behavior is fine.
+        if (viewMode === 'today') return filtered;
 
-    // Sync Flags to URL
-    const updateFilter = (key: string, val: boolean) => {
-        const params = new URLSearchParams(searchParams.toString());
-        if (val) params.set(key, 'true');
-        else params.delete(key);
-        router.replace(`/?${params.toString()}`, { scroll: false });
+        return [...filtered].sort((a, b) => {
+            if (sort === 'name') {
+                return a.display_name.localeCompare(b.display_name);
+            }
+            if (sort === 'recall') {
+                if (!a.next_recall_date && !b.next_recall_date) return a.display_name.localeCompare(b.display_name);
+                if (!a.next_recall_date) return 1;
+                if (!b.next_recall_date) return -1;
+                return a.next_recall_date.localeCompare(b.next_recall_date);
+            }
+            // default: last_seen descending (nulls last)
+            if (!a.last_seen && !b.last_seen) return a.display_name.localeCompare(b.display_name);
+            if (!a.last_seen) return 1;
+            if (!b.last_seen) return -1;
+            return b.last_seen.localeCompare(a.last_seen);
+        });
+    }, [viewMode, sortedTodayPatients, initialPatients, search, filterRecall, filterSuggested, sort]);
+
+    const updateFilter = (_key: string, _val: boolean) => {
+        // Pure client-side filtering; no router.replace() round-trip
     };
 
-    const updateSort = (val: string) => {
-        const params = new URLSearchParams(searchParams.toString());
-        params.set('sort', val);
-        router.replace(`/?${params.toString()}`, { scroll: false });
+    const updateSort = (_val: string) => {
+        // Pure client-side sorting; no router.replace() round-trip
     };
 
     // --- Bulk Selection Logic ---
@@ -1171,7 +1274,6 @@ export function PatientList({
                                     {displayedPatients.map((patient) => {
                                         const isTodayPatient = todayPatientIds.includes(patient.id);
                                         const cached = artifactCache[patient.id];
-                                        const isExpanded = viewMode === 'today' && expandedPatientId === patient.id;
                                         const todayMelbourne = getMelbourneDate();
                                         const seenToday = Boolean(
                                             cached?.internalNoteDate === todayMelbourne ||
@@ -1181,7 +1283,7 @@ export function PatientList({
                                         return (
                                             <React.Fragment key={patient.id}>
                                                 <tr
-                                                    className={`group hover:bg-slate-50 transition-colors ${selectedIds.includes(patient.id) ? 'bg-slate-50/50' : ''} ${isExpanded ? 'bg-indigo-50/30' : ''}`}
+                                                    className={`group hover:bg-slate-50 transition-colors ${selectedIds.includes(patient.id) ? 'bg-slate-50/50' : ''}`}
                                                 >
                                                     <td className="py-3 px-4">
                                                         <Checkbox
@@ -1191,38 +1293,14 @@ export function PatientList({
                                                     </td>
                                                     <td className="py-3 px-4 font-medium text-slate-900 group-hover:text-primary">
                                                         <div className="flex items-center justify-between gap-4 w-full">
-                                                            {viewMode === 'today' ? (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setExpandedPatientId(isExpanded ? null : patient.id)}
-                                                                    className="flex items-center gap-2 text-left hover:text-indigo-600 transition-colors cursor-pointer"
-                                                                >
-                                                                    <div className="flex flex-col justify-center min-w-0">
-                                                                        <div className="flex items-center gap-1.5 font-semibold text-slate-900 hover:text-indigo-600">
-                                                                            <span>{patient.display_name}</span>
-                                                                            {isExpanded ? (
-                                                                                <ChevronUp className="h-3.5 w-3.5 text-indigo-600" />
-                                                                            ) : (
-                                                                                <ChevronDown className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-600" />
-                                                                            )}
-                                                                        </div>
-                                                                        {patient.referring_doctor && (
-                                                                            <span className="text-[10px] text-muted-foreground font-normal">
-                                                                                Ref: {patient.referring_doctor}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                </button>
-                                                            ) : (
-                                                                <Link href={`/patient/${patient.id}`} className="hover:underline flex flex-col justify-center min-w-0">
-                                                                    <span className="font-semibold">{patient.display_name}</span>
-                                                                    {patient.referring_doctor && (
-                                                                        <span className="text-[10px] text-muted-foreground font-normal">
-                                                                            Ref: {patient.referring_doctor}
-                                                                        </span>
-                                                                    )}
-                                                                </Link>
-                                                            )}
+                                                            <Link href={`/patient/${patient.id}`} className="hover:underline flex flex-col justify-center min-w-0">
+                                                                <span className="font-semibold">{patient.display_name}</span>
+                                                                {patient.referring_doctor && (
+                                                                    <span className="text-[10px] text-muted-foreground font-normal">
+                                                                        Ref: {patient.referring_doctor}
+                                                                    </span>
+                                                                )}
+                                                            </Link>
                                                         
                                                             {/* In Today's view, copy buttons are permanently visible. In All view, visible on hover. */}
                                                         {viewMode === 'today' ? (
@@ -1329,6 +1407,19 @@ export function PatientList({
                                                                 </Button>
                                                                 <Button
                                                                     size="sm"
+                                                                    onClick={(e) => {
+                                                                        e.preventDefault();
+                                                                        e.stopPropagation();
+                                                                        setActiveQuickNotePatient({ id: patient.id, name: patient.display_name });
+                                                                    }}
+                                                                    className="h-7 w-7 p-0 bg-slate-950 hover:bg-slate-800 text-white shadow-2xs transition-all active:scale-95"
+                                                                    title="Quick Add Note"
+                                                                    aria-label={`Quick add note for ${patient.display_name}`}
+                                                                >
+                                                                    <Plus className="h-3.5 w-3.5" />
+                                                                </Button>
+                                                                <Button
+                                                                    size="sm"
                                                                     variant="ghost"
                                                                     onClick={(e) => handleRemoveFromTodayList(patient.id, e)}
                                                                     className="h-7 w-7 p-0 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
@@ -1380,66 +1471,6 @@ export function PatientList({
                                                     </div>
                                                 </td>
                                                 </tr>
-
-                                                {/* Desktop 0ms Instant Preview Accordion Row for Today's List */}
-                                                {isExpanded && (
-                                                    <tr className="bg-indigo-50/40 border-b-2 border-indigo-200">
-                                                        <td colSpan={6} className="py-4 px-6">
-                                                            <div className="bg-white rounded-xl border border-indigo-200 shadow-xs p-4 space-y-3">
-                                                                <div className="flex items-center justify-between border-b pb-2.5">
-                                                                    <div className="flex items-center gap-2">
-                                                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800">
-                                                                            <Activity className="h-3.5 w-3.5 text-indigo-600" />
-                                                                            Clinical Brief &amp; Prep Summary
-                                                                        </span>
-                                                                        {patient.referring_doctor && (
-                                                                            <span className="text-xs text-slate-500">
-                                                                                Referring GP: {patient.referring_doctor}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    <div className="flex items-center gap-2">
-                                                                        <Button
-                                                                            size="sm"
-                                                                            onClick={() => setActiveRecordPatient({ id: patient.id, name: patient.display_name })}
-                                                                            className="h-7 text-xs bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-1.5 px-3 rounded-lg shadow-2xs"
-                                                                        >
-                                                                            <Mic className="h-3.5 w-3.5" />
-                                                                            Record Consult / Scope
-                                                                        </Button>
-                                                                        <Link href={`/patient/${patient.id}`}>
-                                                                            <Button
-                                                                                size="sm"
-                                                                                variant="outline"
-                                                                                className="h-7 text-xs text-slate-700 hover:text-indigo-600 border-slate-300 gap-1.5 px-2.5 rounded-lg"
-                                                                            >
-                                                                                <ExternalLink className="h-3 w-3" />
-                                                                                Full Profile
-                                                                            </Button>
-                                                                        </Link>
-                                                                    </div>
-                                                                </div>
-
-                                                                {cached?.internalNote ? (
-                                                                    <div className="text-xs text-slate-700 space-y-2 whitespace-pre-line leading-relaxed max-h-80 overflow-y-auto pr-2 bg-slate-50/70 p-3.5 rounded-xl border border-slate-200/80 font-mono">
-                                                                        {cached.internalNote}
-                                                                    </div>
-                                                                ) : (
-                                                                    <div className="py-6 text-center text-xs text-slate-400">
-                                                                        {isPreFetching ? (
-                                                                            <span className="inline-flex items-center gap-2">
-                                                                                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                                                                                Loading clinical notes into memory...
-                                                                            </span>
-                                                                        ) : (
-                                                                            'No clinical note found yet. Tap "Record" or paste a referral letter.'
-                                                                        )}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-                                                )}
                                             </React.Fragment>
                                         );
                                     })}
@@ -1481,54 +1512,24 @@ export function PatientList({
                                                     className="mt-1"
                                                 />
                                                 <div className="flex-1 min-w-0">
-                                                    {viewMode === 'today' ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setExpandedPatientId(expandedPatientId === patient.id ? null : patient.id)}
-                                                            className="block text-left w-full cursor-pointer"
-                                                        >
-                                                            <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                                                                <h3 className="truncate">{patient.display_name}</h3>
-                                                                {expandedPatientId === patient.id ? (
-                                                                    <ChevronUp className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                                                                ) : (
-                                                                    <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                                                                )}
-                                                            </div>
-                                                            {patient.referring_doctor && (
-                                                                <p className="text-xs text-muted-foreground truncate">
-                                                                    Ref: {patient.referring_doctor}
-                                                                </p>
+                                                    <Link href={`/patient/${patient.id}`} className="block">
+                                                        <h3 className="font-semibold text-slate-900 truncate">
+                                                            {patient.display_name}
+                                                        </h3>
+                                                        {patient.referring_doctor && (
+                                                            <p className="text-xs text-muted-foreground truncate">
+                                                                Ref: {patient.referring_doctor}
+                                                            </p>
+                                                        )}
+                                                        <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
+                                                            <span>Seen: {patient.last_seen ? new Date(patient.last_seen).toLocaleDateString() : 'Never'}</span>
+                                                            {patient.next_recall_date && (
+                                                                <span className={new Date(patient.next_recall_date) < new Date() ? "text-red-500 font-medium" : ""}>
+                                                                    Recall: {new Date(patient.next_recall_date).toLocaleDateString()}
+                                                                </span>
                                                             )}
-                                                            <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
-                                                                <span>Seen: {patient.last_seen ? new Date(patient.last_seen).toLocaleDateString() : 'Never'}</span>
-                                                                {patient.next_recall_date && (
-                                                                    <span className={new Date(patient.next_recall_date) < new Date() ? "text-red-500 font-medium" : ""}>
-                                                                        Recall: {new Date(patient.next_recall_date).toLocaleDateString()}
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                        </button>
-                                                    ) : (
-                                                        <Link href={`/patient/${patient.id}`} className="block">
-                                                            <h3 className="font-semibold text-slate-900 truncate">
-                                                                {patient.display_name}
-                                                            </h3>
-                                                            {patient.referring_doctor && (
-                                                                <p className="text-xs text-muted-foreground truncate">
-                                                                    Ref: {patient.referring_doctor}
-                                                                </p>
-                                                            )}
-                                                            <div className="flex items-center gap-3 mt-2 text-xs text-slate-500">
-                                                                <span>Seen: {patient.last_seen ? new Date(patient.last_seen).toLocaleDateString() : 'Never'}</span>
-                                                                {patient.next_recall_date && (
-                                                                    <span className={new Date(patient.next_recall_date) < new Date() ? "text-red-500 font-medium" : ""}>
-                                                                        Recall: {new Date(patient.next_recall_date).toLocaleDateString()}
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                        </Link>
-                                                    )}
+                                                        </div>
+                                                    </Link>
                                                 </div>
                                             </div>
                                             <div className="flex items-center gap-2">
@@ -1575,30 +1576,6 @@ export function PatientList({
                                             </div>
                                         </div>
 
-                                        {/* Mobile Inline 0ms Preview on Today's List */}
-                                        {viewMode === 'today' && expandedPatientId === patient.id && (
-                                            <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
-                                                <div className="flex items-center justify-between">
-                                                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-100 text-indigo-800">
-                                                        <Activity className="h-3 w-3 text-indigo-600" />
-                                                        Clinical Brief &amp; Prep Summary
-                                                    </span>
-                                                    <Link href={`/patient/${patient.id}`} className="text-[11px] text-indigo-600 hover:underline inline-flex items-center gap-1 font-medium">
-                                                        Full Profile <ExternalLink className="h-3 w-3" />
-                                                    </Link>
-                                                </div>
-                                                {cached?.internalNote ? (
-                                                    <div className="text-xs text-slate-700 space-y-1.5 whitespace-pre-line leading-relaxed max-h-60 overflow-y-auto bg-slate-50 p-3 rounded-lg border border-slate-200/80 font-mono text-[11px]">
-                                                        {cached.internalNote}
-                                                    </div>
-                                                ) : (
-                                                    <p className="text-xs text-slate-400 italic py-2 text-center">
-                                                        {isPreFetching ? 'Loading note into memory...' : 'No clinical note found yet.'}
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-
                                         {/* Mobile 1-Tap Record & Quick Actions */}
                                         <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                                             <Button
@@ -1613,6 +1590,21 @@ export function PatientList({
                                                 <Mic className="h-4 w-4" />
                                                 Record Consult
                                             </Button>
+                                            {viewMode === 'today' && (
+                                                <Button
+                                                    size="sm"
+                                                    onClick={(e) => {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
+                                                        setActiveQuickNotePatient({ id: patient.id, name: patient.display_name });
+                                                    }}
+                                                    className="h-10 w-10 p-0 shrink-0 rounded-xl bg-slate-950 hover:bg-slate-800 text-white shadow-sm active:scale-95 transition-all"
+                                                    title="Quick Add Note"
+                                                    aria-label={`Quick add note for ${patient.display_name}`}
+                                                >
+                                                    <Plus className="h-4 w-4" />
+                                                </Button>
+                                            )}
                                             {patient.encounter_count > 0 && (
                                                 <div className="flex items-center gap-1.5 flex-shrink-0">
                                                     <QuickCopyButton
@@ -1658,6 +1650,20 @@ export function PatientList({
                         if (!isOpen) setActiveRecordPatient(null);
                     }}
                     onGenerated={handleGenerated}
+                />
+            )}
+
+            {/* Quick Note (+) Dialog */}
+            {activeQuickNotePatient && (
+                <QuickNoteDialog
+                    open={!!activeQuickNotePatient}
+                    onOpenChange={(isOpen) => {
+                        if (!isOpen) setActiveQuickNotePatient(null);
+                    }}
+                    patientId={activeQuickNotePatient.id}
+                    patientName={activeQuickNotePatient.name}
+                    hasExistingNoteToday={artifactCache[activeQuickNotePatient.id]?.internalNoteDate === getMelbourneDate()}
+                    onSaved={handleQuickNoteSaved}
                 />
             )}
 

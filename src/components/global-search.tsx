@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Loader2, User, Calendar } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -21,8 +21,9 @@ interface PatientResult {
 export function GlobalSearch() {
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
-    const [debouncedQuery] = useDebounce(query, 300);
+    const [debouncedQuery] = useDebounce(query, 100);
     const [results, setResults] = useState<PatientResult[]>([]);
+    const [activeIndex, setActiveIndex] = useState(0);
     const [loading, setLoading] = useState(false);
     const router = useRouter();
     const inputRef = useRef<HTMLInputElement>(null);
@@ -39,31 +40,59 @@ export function GlobalSearch() {
     }, []);
 
     useEffect(() => {
-        if (debouncedQuery.length < 2) {
+        if (debouncedQuery.trim().length < 2) {
             setResults([]);
+            setActiveIndex(0);
             return;
         }
 
+        let cancelled = false;
         const fetchResults = async () => {
             setLoading(true);
             try {
                 const res = await fetch(`/api/patient/search?q=${encodeURIComponent(debouncedQuery)}`);
                 const data = await res.json();
-                setResults(data.patients || []);
+                if (cancelled) return;
+                const patients: PatientResult[] = data.patients || [];
+                setResults(patients);
+                setActiveIndex(0);
+                if (patients[0]) {
+                    router.prefetch(`/patient/${patients[0].id}`);
+                }
             } catch (err) {
                 console.error('Search failed:', err);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchResults();
-    }, [debouncedQuery]);
+        return () => {
+            cancelled = true;
+        };
+    }, [debouncedQuery, router]);
 
     const handleSelect = (patientId: string) => {
         setOpen(false);
         setQuery('');
+        setResults([]);
+        setActiveIndex(0);
         router.push(`/patient/${patientId}`);
+    };
+
+    const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (results.length === 0) return;
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev + 1) % results.length);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev - 1 + results.length) % results.length);
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            const picked = results[activeIndex] || results[0];
+            if (picked) handleSelect(picked.id);
+        }
     };
 
     return (
@@ -96,6 +125,7 @@ export function GlobalSearch() {
                             placeholder="Type patient name..."
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={handleInputKeyDown}
                             className="h-8 border-none focus-visible:ring-0 px-0"
                         />
                         {loading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
@@ -103,10 +133,15 @@ export function GlobalSearch() {
                     <div className="max-h-[300px] overflow-y-auto">
                         {results.length > 0 ? (
                             <div className="py-1">
-                                {results.map((patient) => (
+                                {results.map((patient, index) => (
                                     <button
                                         key={patient.id}
-                                        className="w-full flex flex-col px-4 py-2 text-left hover:bg-accent hover:text-accent-foreground transition-colors"
+                                        className={`w-full flex flex-col px-4 py-2 text-left transition-colors ${
+                                            index === activeIndex
+                                                ? 'bg-accent text-accent-foreground'
+                                                : 'hover:bg-accent hover:text-accent-foreground'
+                                        }`}
+                                        onMouseEnter={() => setActiveIndex(index)}
                                         onClick={() => handleSelect(patient.id)}
                                     >
                                         <div className="flex items-center gap-2 font-medium">

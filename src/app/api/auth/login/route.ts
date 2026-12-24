@@ -18,12 +18,17 @@ export async function POST(request: Request) {
 
         const response = NextResponse.json({ success: true });
 
+        const forwardedProto = request.headers.get('x-forwarded-proto');
+        const isHttps = forwardedProto
+            ? forwardedProto.split(',')[0].trim() === 'https'
+            : new URL(request.url).protocol === 'https:';
+
         // Set HTTP-only cookie
         response.cookies.set({
             name: AUTH_COOKIE_NAME,
             value: 'authenticated', // Simple boolean flag for now, could be JWT later
             httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
+            secure: isHttps,
             sameSite: 'lax',
             path: '/',
             maxAge: AUTH_COOKIE_MAX_AGE,

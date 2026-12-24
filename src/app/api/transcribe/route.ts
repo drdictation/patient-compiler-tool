@@ -40,10 +40,10 @@ export async function POST(request: Request) {
 
         const groqFormData = new FormData();
         groqFormData.append('file', file, 'audio.webm');
-        groqFormData.append('model', 'whisper-large-v3');
+        groqFormData.append('model', 'whisper-large-v3-turbo');
         groqFormData.append('response_format', 'verbose_json');
 
-        console.log(`[Transcription] Sending ${sizeMB.toFixed(2)}MB file to Groq...`);
+        console.log(`[Transcription] Sending ${sizeMB.toFixed(2)}MB file to Groq (whisper-large-v3-turbo)...`);
 
         const response = await fetchWithRetryAndTimeout({
             operation: 'TRANSCRIPTION',
@@ -56,21 +56,21 @@ export async function POST(request: Request) {
                 body: groqFormData
             },
             provider: 'groq',
-            model: 'whisper-large-v3'
+            model: 'whisper-large-v3-turbo'
         });
 
         const data = await response.json();
         const durationSeconds = Number(data.duration) || 0;
-        await logLLMCall({
+        void logLLMCall({
             provider: 'groq',
-            model: 'whisper-large-v3',
+            model: 'whisper-large-v3-turbo',
             purpose: 'audio_transcription',
             tokens_in: 0,
             tokens_out: 0,
-            cost_usd: estimateAudioCost('whisper-large-v3', durationSeconds) ?? 0,
+            cost_usd: estimateAudioCost('whisper-large-v3-turbo', durationSeconds) ?? 0,
             latency_ms: 0,
             success: true
-        });
+        }).catch(() => {});
 
         return NextResponse.json({
             transcript: data.text || '',

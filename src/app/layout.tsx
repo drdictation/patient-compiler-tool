@@ -22,6 +22,8 @@ export const metadata: Metadata = {
 
 import { Toaster } from "@/components/ui/sonner";
 import { GlobalLoadingIndicator } from "@/components/global-loading-indicator";
+import { AiJobQueueProvider } from "@/components/ai-job-queue-provider";
+import { LocalModeChrome } from "@/components/local-mode-ui";
 
 export default function RootLayout({
   children,
@@ -33,10 +35,13 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
+        <LocalModeChrome />
         <Suspense fallback={null}>
           <GlobalLoadingIndicator />
         </Suspense>
-        {children}
+        <AiJobQueueProvider>
+          {children}
+        </AiJobQueueProvider>
         <Toaster />
       </body>
     </html>

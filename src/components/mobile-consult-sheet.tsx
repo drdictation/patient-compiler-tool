@@ -9,7 +9,8 @@ import { Mic, Square, Loader2, CheckCircle2, ChevronDown, ChevronUp, FileText, A
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
 import { getMelbourneDate } from '@/lib/date-time';
-import { prepareSmartNoteGeneration, generateClinicalDocuments, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
+import { prepareSmartNoteGeneration, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
+import { useAiJobQueue } from '@/components/ai-job-queue-provider';
 import { CONSULT_NOTE_MODEL } from '@/lib/model-config';
 import { requestScreenWakeLock, releaseScreenWakeLock } from '@/lib/audio/wake-lock';
 import { saveLocalAudioDraft, clearLocalAudioDraft } from '@/lib/audio/local-cache';
@@ -42,6 +43,7 @@ export function MobileConsultSheet({
     onGenerated
 }: MobileConsultSheetProps) {
     const router = useRouter();
+    const { startSmartNoteStreamJob } = useAiJobQueue();
 
     // Consult settings
     const [isNewConsult, setIsNewConsult] = useState(false);
@@ -307,8 +309,15 @@ export function MobileConsultSheet({
 
             const context = await prepareSmartNoteGeneration(options);
 
-            // Step 3: Run concurrent generation (GPT-5.6 Luna letter + Gemini 3.1 note)
-            const clinicalPromise = generateClinicalDocuments(context);
+            // Step 3: Stream concurrent generation (progressive per-document delivery)
+            const clinicalPromise = startSmartNoteStreamJob(context, {
+                onPartial: (key, res) => {
+                    if (res.status === 'success') {
+                        if (key === 'note') setProcessStep('Note ready — finishing letter...');
+                        if (key === 'letter') setProcessStep('Letter ready — finalizing...');
+                    }
+                },
+            });
             // Detached task extraction
             extractAndSaveTasks(context).catch(e => console.warn('[MobileConsult] Task extraction background error:', e));
 

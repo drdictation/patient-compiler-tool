@@ -74,8 +74,33 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
     const [content, setContent] = useState(initialArtifact?.versions.find(v => v.version_number === initialArtifact.current_version)?.content || '');
     const [loading, setLoading] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
+    const [historyVersions, setHistoryVersions] = useState<Version[] | null>(
+        initialArtifact && initialArtifact.versions.length >= initialArtifact.current_version
+            ? initialArtifact.versions
+            : null
+    );
+    const [loadingHistory, setLoadingHistory] = useState(false);
     const contentRef = useRef<HTMLDivElement>(null);
     const router = useRouter();
+
+    const handleToggleHistory = async () => {
+        const next = !showHistory;
+        setShowHistory(next);
+        if (next && initialArtifact && !historyVersions && !loadingHistory) {
+            setLoadingHistory(true);
+            try {
+                const res = await fetch(`/api/artifact?artifactId=${encodeURIComponent(initialArtifact.id)}`);
+                if (res.ok) {
+                    const data = await res.json();
+                    setHistoryVersions(data.versions || initialArtifact.versions);
+                }
+            } catch {
+                // fallback to already-loaded versions
+            } finally {
+                setLoadingHistory(false);
+            }
+        }
+    };
 
     const handleSave = async () => {
         setLoading(true);
@@ -218,7 +243,7 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                         >
                             <Copy className="h-4 w-4" />
                         </Button>
-                        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => setShowHistory(!showHistory)} title="History">
+                        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={handleToggleHistory} title="History">
                             <History className="h-4 w-4 text-muted-foreground" />
                         </Button>
                         {!readOnly && (
@@ -278,11 +303,17 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                 {showHistory && (
                     <CardFooter className="flex-col items-start pt-0 pb-3 gap-2 border-t mt-2">
                         <p className="text-xs font-semibold text-muted-foreground mt-2">Version History</p>
-                        {initialArtifact.versions.sort((a, b) => b.version_number - a.version_number).map(v => (
-                            <div key={v.version_number} className="text-xs text-muted-foreground w-full flex justify-between">
-                                <span>v{v.version_number} - {new Date(v.created_at).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne' })} Melbourne time</span>
-                            </div>
-                        ))}
+                        {loadingHistory ? (
+                            <div className="text-xs text-muted-foreground">Loading versions...</div>
+                        ) : (
+                            [...(historyVersions || initialArtifact.versions)]
+                                .sort((a, b) => b.version_number - a.version_number)
+                                .map(v => (
+                                    <div key={v.version_number} className="text-xs text-muted-foreground w-full flex justify-between">
+                                        <span>v{v.version_number} - {new Date(v.created_at).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne' })} Melbourne time</span>
+                                    </div>
+                                ))
+                        )}
                     </CardFooter>
                 )}
             </Card>

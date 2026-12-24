@@ -6,23 +6,47 @@ import { getMelbourneDate, ROSTER_EXPIRATION_HOURS } from '@/lib/date-time';
 import { PatientDetails, getPatientDetails, getPatientTimeline } from '@/lib/data';
 import { ClinicalSnapshot, PriorNoteInput, buildPriorNotesFromTimeline } from '@/lib/clinical-snapshot';
 import { cleanPatientDisplayName, normalizePatientName } from '@/lib/patient-name';
+import { getCached, invalidateDashboardCache, invalidatePatientCache, invalidateRosterCache } from '@/lib/server-cache';
+import {
+    ensureEncounterShared,
+    saveArtifactShared,
+    runClinicalDocumentsParallel,
+} from '@/lib/smart-note-runner';
 
 // Re-export patient name normalization helpers
 export { cleanPatientDisplayName, normalizePatientName };
 
 // ============ CREATE PATIENT ============
 
-export async function createPatient(displayName: string): Promise<{ id: string }> {
+export async function createPatient(
+    displayName: string,
+    metadata?: { date_of_birth?: string | null; medicare_number?: string | null }
+): Promise<{ id: string }> {
     const cleanName = cleanPatientDisplayName(displayName);
     const normalizedName = normalizePatientName(cleanName);
 
+    const insertPayload: {
+        display_name: string;
+        normalized_name: string;
+        identity_verified: boolean;
+        date_of_birth?: string;
+        medicare_number?: string;
+    } = {
+        display_name: cleanName,
+        normalized_name: normalizedName,
+        identity_verified: false
+    };
+
+    if (metadata?.date_of_birth) {
+        insertPayload.date_of_birth = metadata.date_of_birth;
+    }
+    if (metadata?.medicare_number) {
+        insertPayload.medicare_number = metadata.medicare_number;
+    }
+
     const { data, error } = await supabase
         .from('canonical_patient')
-        .insert({
-            display_name: cleanName,
-            normalized_name: normalizedName,
-            identity_verified: false
-        })
+        .insert(insertPayload)
         .select('id')
         .single();
 
@@ -35,6 +59,7 @@ export async function createPatient(displayName: string): Promise<{ id: string }
                 .eq('normalized_name', normalizedName)
                 .maybeSingle();
             if (existing?.id) {
+                invalidateDashboardCache();
                 revalidatePath('/');
                 return { id: existing.id };
             }
@@ -43,6 +68,7 @@ export async function createPatient(displayName: string): Promise<{ id: string }
     }
 
     revalidatePath('/');
+    invalidateDashboardCache();
     return { id: data.id };
 }
 
@@ -56,6 +82,7 @@ export async function updatePatientDetails(patientId: string, updates: Partial<P
         .eq('id', patientId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache(patientId);
     revalidatePath('/patient/[id]');
 }
 
@@ -84,6 +111,7 @@ export async function savePatientClinicalSnapshot(
         return { success: false, error: msg };
     }
 
+    invalidatePatientCache(patientId);
     revalidatePath(`/patient/${patientId}`);
     return { success: true };
 }
@@ -100,6 +128,7 @@ export async function updateIssueState(issueId: string, newState: string) {
         .eq('id', issueId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -110,6 +139,7 @@ export async function updateIssueStatus(issueId: string, newStatus: string) {
         .eq('id', issueId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -126,6 +156,7 @@ export async function createManualIssue(patientId: string, name: string, status:
         });
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache(patientId);
     revalidatePath('/patient/[id]');
 }
 
@@ -136,6 +167,7 @@ export async function updateInvestigationState(id: string, newState: string) {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -146,6 +178,7 @@ export async function updateInterventionState(id: string, newState: string) {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -172,6 +205,7 @@ export async function createManualInvestigation(
         });
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache(patientId);
     revalidatePath('/patient/[id]');
 }
 
@@ -194,6 +228,7 @@ export async function createManualIntervention(
         });
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache(patientId);
     revalidatePath('/patient/[id]');
 }
 
@@ -212,6 +247,7 @@ export async function deleteIssue(issueId: string) {
         .eq('id', issueId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -222,6 +258,7 @@ export async function deleteInvestigation(id: string) {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -232,6 +269,7 @@ export async function deleteIntervention(id: string) {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -244,6 +282,7 @@ export async function updateIssue(issueId: string, updates: { issue_name?: strin
         .eq('id', issueId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -259,6 +298,7 @@ export async function updateInvestigation(id: string, updates: {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -273,6 +313,7 @@ export async function updateIntervention(id: string, updates: {
         .eq('id', id);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
 }
 
@@ -282,15 +323,25 @@ export async function createManualNote(
     patientId: string,
     date: string, // YYYY-MM-DD format
     noteType: 'INTERNAL_NOTE' | 'REFERRER_LETTER',
-    content: string
-) {
+    content: string,
+    options?: { appendIfExists?: boolean }
+): Promise<{ content: string; date: string }> {
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+        throw new Error('Note content cannot be empty');
+    }
+
     // 1. Check if encounter exists for this date
-    const { data: existingEncounter } = await supabase
+    const { data: existingEncounter, error: encLookupError } = await supabase
         .from('encounter')
         .select('id')
         .eq('canonical_patient_id', patientId)
         .eq('encounter_date', date)
-        .single();
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+    if (encLookupError) throw new Error(encLookupError.message);
 
     let encounterId: string;
 
@@ -312,29 +363,52 @@ export async function createManualNote(
     }
 
     // 3. Check if artifact of this type exists for this encounter
-    const { data: existingArtifact } = await supabase
+    const { data: existingArtifact, error: artLookupError } = await supabase
         .from('artifact')
         .select('id, current_version')
         .eq('encounter_id', encounterId)
         .eq('artifact_type', noteType)
-        .single();
+        .maybeSingle();
+
+    if (artLookupError) throw new Error(artLookupError.message);
+
+    let finalContent = trimmedContent;
 
     if (existingArtifact) {
-        // 4a. Add new version to existing artifact
+        // 4a. Optionally append to existing note version before creating the new version
+        if (options?.appendIfExists) {
+            const { data: existingVersion, error: verLookupError } = await supabase
+                .from('artifact_version')
+                .select('content')
+                .eq('artifact_id', existingArtifact.id)
+                .eq('version_number', existingArtifact.current_version)
+                .maybeSingle();
+
+            if (verLookupError) throw new Error(verLookupError.message);
+
+            if (existingVersion?.content?.trim()) {
+                finalContent = `${existingVersion.content.trimEnd()}\n\n${trimmedContent}`;
+            }
+        }
+
         const newVersion = existingArtifact.current_version + 1;
 
-        await supabase
+        const { error: verInsertError } = await supabase
             .from('artifact_version')
             .insert({
                 artifact_id: existingArtifact.id,
                 version_number: newVersion,
-                content: content,
+                content: finalContent,
             });
 
-        await supabase
+        if (verInsertError) throw new Error(verInsertError.message);
+
+        const { error: artUpdateError } = await supabase
             .from('artifact')
             .update({ current_version: newVersion })
             .eq('id', existingArtifact.id);
+
+        if (artUpdateError) throw new Error(artUpdateError.message);
     } else {
         // 4b. Create new artifact with version 1
         const { data: newArtifact, error: artError } = await supabase
@@ -349,16 +423,21 @@ export async function createManualNote(
 
         if (artError) throw new Error(artError.message);
 
-        await supabase
+        const { error: verError } = await supabase
             .from('artifact_version')
             .insert({
                 artifact_id: newArtifact.id,
                 version_number: 1,
-                content: content,
+                content: finalContent,
             });
+
+        if (verError) throw new Error(verError.message);
     }
 
-    revalidatePath('/patient/[id]');
+    invalidatePatientCache(patientId);
+    revalidatePath(`/patient/${patientId}`);
+    revalidatePath('/patient/[id]', 'page');
+    return { content: finalContent, date };
 }
 
 
@@ -397,6 +476,7 @@ export async function createManualTask(
         });
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache(patientId);
     revalidatePath('/patient/[id]');
     revalidatePath('/');
 }
@@ -414,6 +494,7 @@ export async function completeTask(taskId: string) {
         .eq('id', taskId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
     revalidatePath('/');
 }
@@ -431,6 +512,7 @@ export async function snoozeTask(taskId: string, days: number) {
         .eq('id', taskId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
     revalidatePath('/');
 }
@@ -448,6 +530,7 @@ export async function updateTask(taskId: string, updates: {
         .eq('id', taskId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
     revalidatePath('/');
 }
@@ -462,6 +545,7 @@ export async function deleteTask(taskId: string) {
         .eq('id', taskId);
 
     if (error) throw new Error(error.message);
+    invalidatePatientCache();
     revalidatePath('/patient/[id]');
     revalidatePath('/');
 }
@@ -572,23 +656,7 @@ export interface SmartNoteResult {
  * Helper to ensure encounter exists for a date
  */
 async function ensureEncounter(patientId: string, date: string): Promise<string> {
-    const { data: existing } = await supabase
-        .from('encounter')
-        .select('id')
-        .eq('canonical_patient_id', patientId)
-        .eq('encounter_date', date)
-        .single();
-
-    if (existing) return existing.id;
-
-    const { data: newEnc, error } = await supabase
-        .from('encounter')
-        .insert({ canonical_patient_id: patientId, encounter_date: date })
-        .select('id')
-        .single();
-
-    if (error) throw new Error(error.message);
-    return newEnc.id;
+    return ensureEncounterShared(patientId, date);
 }
 
 /**
@@ -599,41 +667,7 @@ async function saveArtifact(
     artifactType: 'RAW_TRANSCRIPT' | 'INTERNAL_NOTE' | 'REFERRER_LETTER' | 'REFERRAL_LETTER' | 'PATIENT_SUMMARY',
     content: string
 ): Promise<string> {
-    // Check for existing artifact
-    const { data: existing } = await supabase
-        .from('artifact')
-        .select('id, current_version')
-        .eq('encounter_id', encounterId)
-        .eq('artifact_type', artifactType)
-        .single();
-
-    if (existing) {
-        const newVersion = existing.current_version + 1;
-        await supabase.from('artifact_version').insert({
-            artifact_id: existing.id,
-            version_number: newVersion,
-            content
-        });
-        await supabase.from('artifact').update({ current_version: newVersion }).eq('id', existing.id);
-        return existing.id;
-    }
-
-    // Create new artifact
-    const { data: newArt, error } = await supabase
-        .from('artifact')
-        .insert({ encounter_id: encounterId, artifact_type: artifactType, current_version: 1 })
-        .select('id')
-        .single();
-
-    if (error) throw new Error(error.message);
-
-    await supabase.from('artifact_version').insert({
-        artifact_id: newArt.id,
-        version_number: 1,
-        content
-    });
-
-    return newArt.id;
+    return saveArtifactShared(encounterId, artifactType, content);
 }
 
 // COMPLEXITY_DIRECTIVE removed — replaced by DETAILED_LETTER_DIRECTIVE from @/lib/prompts/registry
@@ -741,26 +775,22 @@ export async function prepareSmartNoteGeneration(options: SmartNoteOptions): Pro
         throw new GenerationException(validationError[0], validationError[1]);
     }
 
-    // 3. Ensure patient exists and use authoritative display name
+    // 3 & 4. Lookup patient (RAM-cached) and ensure encounter in parallel
     let patient;
+    let encounterId: string;
     try {
-        patient = await getPatientDetails(options.patientId);
+        [patient, encounterId] = await Promise.all([
+            getPatientDetails(options.patientId),
+            ensureEncounter(options.patientId, options.date),
+        ]);
     } catch (e: any) {
-        throw new GenerationException('PERSISTENCE_FAILED', `Failed to lookup patient: ${e.message}`);
+        throw new GenerationException('PERSISTENCE_FAILED', `Failed to prepare patient/encounter: ${e.message}`);
     }
-    
+
     if (!patient) {
         throw new GenerationException('INVALID_INPUT', `Patient not found: ${options.patientId}`);
     }
     const patientName = patient.display_name;
-
-    // 4. Ensure encounter exists
-    let encounterId: string;
-    try {
-        encounterId = await ensureEncounter(options.patientId, options.date);
-    } catch (e: any) {
-        throw new GenerationException('PERSISTENCE_FAILED', `Failed to ensure encounter: ${e.message}`);
-    }
 
     // 5. Save raw transcript artifact
     let transcriptArtifactId: string;
@@ -829,212 +859,7 @@ export async function prepareSmartNoteGeneration(options: SmartNoteOptions): Pro
  * Server action to generate both note and letter concurrently from a prepared context.
  */
 export async function generateClinicalDocuments(context: PreparedSmartNoteContext): Promise<ClinicalGenerationResult> {
-    const result: ClinicalGenerationResult = {};
-
-    const promises: Promise<void>[] = [];
-
-    // 1. Consult Note Generation
-    if (context.outputs.generateNote) {
-        const generateNotePromise = (async () => {
-            try {
-                const promptKey = context.noteType === 'new_consult' ? 'NEW_CONSULT_NOTE' : 'REVIEW_CONSULT_NOTE';
-                const prompt = PROMPTS[promptKey];
-                const systemInstructions = prompt
-                    .replace('{{TRANSCRIPT}}', '')
-                    .replaceAll('{{PATIENT_NAME}}', context.patientName)
-                    .replaceAll('{{DATE}}', context.formattedDate || '');
-
-                const genResult = await generateFromPrompt({
-                    systemInstructions,
-                    transcript: context.normalisedTranscript,
-                    metadata: {
-                        patientName: context.patientName,
-                        date: context.formattedDate,
-                        documentType: 'smart_note',
-                        templateType: context.noteType
-                    },
-                    model: CONSULT_NOTE_MODEL,
-                    purpose: 'smart_note_consult',
-                    patientId: context.patientId,
-                    requestId: context.requestId
-                });
-
-                if (genResult.blocked) {
-                    throw new Error(`Generation was blocked by the provider: ${genResult.blockReason || 'Safety block'}`);
-                }
-                if (genResult.finishReason && genResult.finishReason !== 'STOP' && genResult.finishReason !== 'UNKNOWN') {
-                    throw new Error(`Incomplete generation: provider reported finish reason as "${genResult.finishReason}"`);
-                }
-
-                let content = genResult.content;
-                if (context.typedNotes) {
-                    content = `${content.trim()}\n\n### Additional Clinical Notes\n${context.typedNotes}`;
-                }
-                const artifactId = await saveArtifact(context.encounterId, 'INTERNAL_NOTE', content);
-                result.note = {
-                    status: 'success',
-                    artifactId,
-                    content
-                };
-            } catch (e: any) {
-                console.error('Note generation failed:', e);
-                result.note = {
-                    status: 'failed',
-                    error: {
-                        code: 'PROVIDER_ERROR',
-                        message: e.message || 'Note generation failed.'
-                    }
-                };
-            }
-        })();
-        promises.push(generateNotePromise);
-    } else {
-        result.note = { status: 'skipped' };
-    }
-
-    // 2. Referrer Letter Generation
-    if (context.outputs.generateLetter) {
-        const generateLetterPromise = (async () => {
-            try {
-                const type = context.outputs.letterType || 'review';
-                const template = context.outputs.templateType || 'general';
-
-                let prompt = resolveLetterPrompt({ letterType: type, templateType: template });
-                prompt = prompt + "\n\n" + NATURAL_LETTER_STYLE_DIRECTIVE + "\n\n" + NO_META_OMISSION_DIRECTIVE;
-                if (context.outputs.detailLevel === 'detailed') {
-                    prompt = prompt + "\n\n" + DETAILED_LETTER_DIRECTIVE;
-                }
-                if (context.outputs.pronouns) {
-                    prompt = prompt + getPronounDirective(context.outputs.pronouns, context.patientName);
-                }
-
-                const systemInstructions = prompt
-                    .replace('{{TRANSCRIPT}}', '')
-                    .replaceAll('{{PATIENT_NAME}}', context.patientName)
-                    .replaceAll('{{DATE}}', context.formattedDate || '');
-
-                const genResult = await generateFromPrompt({
-                    systemInstructions,
-                    transcript: context.normalisedTranscript,
-                    metadata: {
-                        patientName: context.patientName,
-                        date: context.formattedDate,
-                        documentType: 'referrer_letter',
-                        templateType: template,
-                        letterType: type,
-                        pronouns: context.outputs.pronouns
-                    },
-                    model: CONSULT_LETTER_MODEL,
-                    purpose: 'smart_note_letter',
-                    patientId: context.patientId,
-                    requestId: context.requestId
-                });
-
-                const content = formatSubtitlesAndSignoff(genResult.content);
-
-                const validation = validateGeneratedLetter({
-                    text: content,
-                    authoritativePatientName: context.patientName,
-                    transcript: context.normalisedTranscript,
-                    letterType: type,
-                    templateType: template,
-                    metadata: genResult,
-                    expectedPronouns: context.outputs.pronouns
-                });
-
-                const blockingError = getBlockingLetterGenerationError(content, genResult);
-                if (blockingError) {
-                    result.letter = {
-                        status: 'failed',
-                        error: {
-                            code: 'VALIDATION_FAILED',
-                            message: blockingError
-                        }
-                    };
-                } else {
-                    const artifactId = await saveArtifact(context.encounterId, 'REFERRER_LETTER', content);
-                    result.letter = {
-                        status: 'success',
-                        artifactId,
-                        content,
-                        warnings: mergeLetterValidationWarnings(validation)
-                    };
-                }
-            } catch (e: any) {
-                console.error('Letter generation failed:', e);
-                result.letter = {
-                    status: 'failed',
-                    error: {
-                        code: 'PROVIDER_ERROR',
-                        message: e.message || 'Letter generation failed.'
-                    }
-                };
-            }
-        })();
-        promises.push(generateLetterPromise);
-    } else {
-        result.letter = { status: 'skipped' };
-    }
-
-    // 3. Patient Summary Generation
-    if (context.outputs.generatePatientSummary) {
-        const generateSummaryPromise = (async () => {
-            try {
-                const { PATIENT_SUMMARY } = await import('@/lib/prompts/patient-summary');
-                const systemInstructions = PATIENT_SUMMARY
-                    .replaceAll('{{PATIENT_NAME}}', context.patientName)
-                    .replaceAll('{{DATE}}', context.formattedDate || '')
-                    .replaceAll('{{TRANSCRIPT}}', '')
-                    .replaceAll('{{ADDITIONAL_CONTEXT}}', '');
-
-                const genResult = await generateFromPrompt({
-                    systemInstructions,
-                    transcript: context.normalisedTranscript,
-                    metadata: {
-                        patientName: context.patientName,
-                        date: context.formattedDate,
-                        documentType: 'patient_summary',
-                        templateType: 'patient_summary',
-                        pronouns: context.outputs.pronouns
-                    },
-                    model: PATIENT_SUMMARY_MODEL,
-                    purpose: 'smart_note_patient_summary',
-                    patientId: context.patientId,
-                    requestId: context.requestId
-                });
-
-                if (genResult.blocked) {
-                    throw new Error(`Generation was blocked by the provider: ${genResult.blockReason || 'Safety block'}`);
-                }
-                if (genResult.finishReason && genResult.finishReason !== 'STOP' && genResult.finishReason !== 'UNKNOWN') {
-                    throw new Error(`Incomplete generation: provider reported finish reason as "${genResult.finishReason}"`);
-                }
-
-                const content = genResult.content;
-                const artifactId = await saveArtifact(context.encounterId, 'PATIENT_SUMMARY', content);
-                result.patientSummary = {
-                    status: 'success',
-                    artifactId,
-                    content
-                };
-            } catch (e: any) {
-                console.error('Patient summary generation failed:', e);
-                result.patientSummary = {
-                    status: 'failed',
-                    error: {
-                        code: 'PROVIDER_ERROR',
-                        message: e.message || 'Patient summary generation failed.'
-                    }
-                };
-            }
-        })();
-        promises.push(generateSummaryPromise);
-    } else {
-        result.patientSummary = { status: 'skipped' };
-    }
-
-    // Run concurrently and wait for all to settle
-    await Promise.allSettled(promises);
+    const result = await runClinicalDocumentsParallel(context);
 
     revalidatePath('/patient/[id]');
     revalidatePath('/');
@@ -1090,6 +915,7 @@ export async function extractAndSaveTasks(context: PreparedSmartNoteContext): Pr
             throw new Error(`Database batch insert failed: ${error.message}`);
         }
 
+        invalidatePatientCache(context.patientId);
         revalidatePath('/patient/[id]');
         revalidatePath('/');
 
@@ -1224,6 +1050,7 @@ export async function createSmartNote(options: SmartNoteOptions): Promise<SmartN
             result.errors.push(`Task extraction failed: ${e.message}`);
         }
 
+        invalidatePatientCache(options.patientId);
         revalidatePath('/patient/[id]');
         revalidatePath('/');
         return result;
@@ -1756,47 +1583,50 @@ export interface TodayRosterResult {
  * Gracefully falls back to empty array if table does not exist or roster has expired.
  */
 export async function getTodayRoster(targetDate?: string): Promise<TodayRosterResult> {
-    try {
-        if (targetDate) {
+    const cacheKey = `roster:today:${targetDate || 'latest'}`;
+    return getCached(cacheKey, 20_000, async () => {
+        try {
+            if (targetDate) {
+                const { data, error } = await supabase
+                    .from('daily_roster')
+                    .select('patient_ids, updated_at')
+                    .eq('roster_date', targetDate)
+                    .maybeSingle();
+
+                if (error || !data) {
+                    return { patientIds: [], updatedAt: null };
+                }
+                return {
+                    patientIds: Array.isArray(data.patient_ids) ? (data.patient_ids as string[]) : [],
+                    updatedAt: data.updated_at || null,
+                };
+            }
+
+            // Rolling 18-hour window check: find the latest roster updated within the last 18 hours
+            const cutoffTime = new Date(Date.now() - ROSTER_EXPIRATION_HOURS * 60 * 60 * 1000).toISOString();
             const { data, error } = await supabase
                 .from('daily_roster')
-                .select('patient_ids, updated_at')
-                .eq('roster_date', targetDate)
+                .select('patient_ids, updated_at, roster_date')
+                .gte('updated_at', cutoffTime)
+                .order('updated_at', { ascending: false })
+                .limit(1)
                 .maybeSingle();
 
             if (error || !data) {
                 return { patientIds: [], updatedAt: null };
             }
-            return {
-                patientIds: Array.isArray(data.patient_ids) ? (data.patient_ids as string[]) : [],
-                updatedAt: data.updated_at || null,
-            };
-        }
 
-        // Rolling 18-hour window check: find the latest roster updated within the last 18 hours
-        const cutoffTime = new Date(Date.now() - ROSTER_EXPIRATION_HOURS * 60 * 60 * 1000).toISOString();
-        const { data, error } = await supabase
-            .from('daily_roster')
-            .select('patient_ids, updated_at, roster_date')
-            .gte('updated_at', cutoffTime)
-            .order('updated_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-        if (error || !data) {
+            if (Array.isArray(data.patient_ids)) {
+                return {
+                    patientIds: data.patient_ids as string[],
+                    updatedAt: data.updated_at || null,
+                };
+            }
+            return { patientIds: [], updatedAt: null };
+        } catch {
             return { patientIds: [], updatedAt: null };
         }
-
-        if (Array.isArray(data.patient_ids)) {
-            return {
-                patientIds: data.patient_ids as string[],
-                updatedAt: data.updated_at || null,
-            };
-        }
-        return { patientIds: [], updatedAt: null };
-    } catch {
-        return { patientIds: [], updatedAt: null };
-    }
+    });
 }
 
 /**
@@ -1822,6 +1652,7 @@ export async function saveTodayRoster(patientIds: string[], targetDate?: string)
             return { success: false, error: error.message };
         }
 
+        invalidateRosterCache();
         revalidatePath('/');
         return { success: true };
     } catch (e: any) {
@@ -2119,6 +1950,7 @@ export async function generateAdditionalDocument(
         // 7. Save artifact
         const artifactId = await saveArtifact(encounterId, targetArtifactType, content);
 
+        invalidatePatientCache();
         revalidatePath('/patient/[id]');
         revalidatePath('/');
 
@@ -2305,6 +2137,7 @@ ${input.summaryCard.proceduralActions || 'Standard protocol'}
         }
         await saveArtifact(encounterId, 'INTERNAL_NOTE', prepNoteContent.trim());
 
+        invalidatePatientCache(patientId);
         revalidatePath('/');
         revalidatePath('/patient/[id]');
 

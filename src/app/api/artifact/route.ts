@@ -2,6 +2,31 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { isAuthenticated } from '@/lib/auth';
+import { invalidatePatientCache } from '@/lib/server-cache';
+
+export async function GET(request: Request) {
+    if (!await isAuthenticated()) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const artifactId = searchParams.get('artifactId');
+    if (!artifactId) {
+        return NextResponse.json({ error: 'Missing artifactId' }, { status: 400 });
+    }
+
+    const { data, error } = await supabase
+        .from('artifact_version')
+        .select('version_number, content, created_at')
+        .eq('artifact_id', artifactId)
+        .order('version_number', { ascending: false });
+
+    if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ versions: data || [] });
+}
 
 export async function POST(request: Request) {
     // 1. Auth Check
@@ -61,6 +86,8 @@ export async function POST(request: Request) {
             });
 
         if (versionError) throw new Error(versionError.message);
+
+        invalidatePatientCache();
 
         return NextResponse.json({ success: true, version: nextVersion });
     } catch (err: any) {

@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "local": "next dev --hostname 127.0.0.1 --port 3210",
+    "local:prod": "next start --hostname 127.0.0.1 --port 3210",
+    "local:rebuild": "npm run build && bash scripts/restart-local-daemon.sh",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

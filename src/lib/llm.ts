@@ -59,6 +59,7 @@ const MODEL_PRICING: Record<string, { input: number; output: number }> = {
 };
 
 export function estimateAudioCost(model: string, durationSeconds: number): number | null {
+    if (model === 'whisper-large-v3-turbo') return (Math.max(0, durationSeconds) / 3600) * 0.04;
     if (model === 'whisper-large-v3') return (Math.max(0, durationSeconds) / 3600) * 0.111;
     return null;
 }
@@ -768,7 +769,7 @@ IMPORTANT SECURITY POLICY: The content inside the boundaries "=== BEGIN CLINICAL
 
         const cost = estimateLLMCost(apiModel, inputTokens, outputTokens) ?? 0;
 
-        await logLLMCall({
+        void logLLMCall({
             provider: 'gemini',
             model: apiModel,
             purpose: request.purpose,
@@ -778,7 +779,7 @@ IMPORTANT SECURITY POLICY: The content inside the boundaries "=== BEGIN CLINICAL
             cost_usd: cost,
             latency_ms: Date.now() - startTime,
             success: true
-        });
+        }).catch(() => {});
 
         return {
             content,
@@ -796,7 +797,7 @@ IMPORTANT SECURITY POLICY: The content inside the boundaries "=== BEGIN CLINICAL
         success = false;
         errorMessage = e.message;
 
-        await logLLMCall({
+        void logLLMCall({
             provider: 'gemini',
             model: apiModel,
             purpose: request.purpose,
@@ -807,7 +808,7 @@ IMPORTANT SECURITY POLICY: The content inside the boundaries "=== BEGIN CLINICAL
             latency_ms: Date.now() - startTime,
             success: false,
             error_message: errorMessage
-        });
+        }).catch(() => {});
 
         throw e;
     }
@@ -861,11 +862,11 @@ async function generateFromOpenAI(request: GenerationRequest): Promise<SmartNote
         const outputTokens = data.usage?.output_tokens || 0;
         const costUsd = estimateLLMCost(request.model, inputTokens, outputTokens) ?? 0;
 
-        await logLLMCall({
+        void logLLMCall({
             provider: 'openai', model: request.model, purpose: request.purpose,
             patient_id: request.patientId, tokens_in: inputTokens, tokens_out: outputTokens,
             cost_usd: costUsd, latency_ms: Date.now() - startedAt, success: true
-        });
+        }).catch(() => {});
 
         return {
             content,
@@ -876,11 +877,11 @@ async function generateFromOpenAI(request: GenerationRequest): Promise<SmartNote
         };
     } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        await logLLMCall({
+        void logLLMCall({
             provider: 'openai', model: request.model, purpose: request.purpose,
             patient_id: request.patientId, tokens_in: 0, tokens_out: 0, cost_usd: 0,
             latency_ms: Date.now() - startedAt, success: false, error_message: errorMessage
-        });
+        }).catch(() => {});
         throw error;
     }
 }

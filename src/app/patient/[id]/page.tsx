@@ -15,7 +15,7 @@ import { CreateDocumentDialog } from '@/components/create-document-dialog';
 import { PatientContentView } from '@/components/patient-content-view';
 import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { GenieArchiveDrawer } from '@/components/genie-archive-drawer';
-import { findGenieMatchesForPatient } from '@/app/actions/genie';
+import { LocalModeAction } from '@/components/local-mode-ui';
 import { buildPriorNotesFromTimeline } from '@/lib/clinical-snapshot';
 import { notFound } from 'next/navigation';
 
@@ -32,10 +32,9 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
         notFound();
     }
 
-    const [priorNotes, genieMatch] = await Promise.all([
-        Promise.resolve(buildPriorNotesFromTimeline(timeline)),
-        findGenieMatchesForPatient(patient.display_name, patient.date_of_birth, patient.genie_file_id),
-    ]);
+    const priorNotes = buildPriorNotesFromTimeline(timeline);
+
+    const encounterOptions = timeline.map(e => ({ id: e.id, encounter_date: e.encounter_date }));
 
     return (
         <div className="w-full min-h-screen flex flex-col bg-gray-50/50">
@@ -57,20 +56,33 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
                     <SmartNoteDialog patientId={patient.id} patientName={patient.display_name} mode="quick-record" priorNotes={priorNotes} />
                     <SmartNoteDialog patientId={patient.id} patientName={patient.display_name} mode="standard" priorNotes={priorNotes} />
                     <PatientQaWidget patientId={patient.id} patientName={patient.display_name} />
-                    <GenieArchiveDrawer patientId={patient.id} patientName={patient.display_name} initialMatch={genieMatch} />
+                    <GenieArchiveDrawer
+                        patientId={patient.id}
+                        patientName={patient.display_name}
+                        patientDob={patient.date_of_birth}
+                        genieFileId={patient.genie_file_id}
+                    />
+                    <AddNoteDialog patientId={patient.id} />
+                    <CreateDocumentDialog patientId={patient.id} patientName={patient.display_name} encounters={encounterOptions} />
                     <details className="relative">
                         <summary className="cursor-pointer rounded-md border px-3 py-2 text-sm font-medium hover:bg-slate-50">More</summary>
                         <div className="absolute right-0 top-full mt-2 z-30 flex min-w-56 flex-col items-stretch gap-2 rounded-lg border bg-white p-3 shadow-lg">
-                            <AddNoteDialog patientId={patient.id} />
-                            <CreateDocumentDialog patientId={patient.id} patientName={patient.display_name} encounters={timeline.map(e => ({ id: e.id, encounter_date: e.encounter_date }))} />
                             <GlobalScanButton patientId={patient.id} />
                             <PatientInfoToggle patient={patient} />
                         </div>
                     </details>
                     {patient.identity_verified && <Badge variant="outline" className="border-green-200 text-green-700 bg-green-50">Verified</Badge>}
+                    <LocalModeAction />
                 </div>
                 <div className="sm:hidden flex items-center gap-1.5">
-                    <GenieArchiveDrawer patientId={patient.id} patientName={patient.display_name} initialMatch={genieMatch} compact />
+                    <CreateDocumentDialog patientId={patient.id} patientName={patient.display_name} encounters={encounterOptions} asIconButton />
+                    <GenieArchiveDrawer
+                        patientId={patient.id}
+                        patientName={patient.display_name}
+                        patientDob={patient.date_of_birth}
+                        genieFileId={patient.genie_file_id}
+                        compact
+                    />
                     <GlobalSearch />
                 </div>
             </div>

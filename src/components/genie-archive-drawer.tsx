@@ -53,6 +53,7 @@ import type {
   PatientIndexEntry,
 } from '@/lib/genie/matcher';
 import {
+  findGenieMatchesForPatient,
   getGenieLetterDownload,
   getGenieLetterPreview,
   getGeniePatientXml,
@@ -63,7 +64,9 @@ import {
 interface GenieArchiveDrawerProps {
   patientId: string;
   patientName: string;
-  initialMatch: GenieMatchResult;
+  patientDob?: string | null;
+  genieFileId?: string | null;
+  initialMatch?: GenieMatchResult;
   compact?: boolean;
 }
 
@@ -108,17 +111,50 @@ const TECHNICAL_FIELD_PATTERN =
 export function GenieArchiveDrawer({
   patientId,
   patientName,
+  patientDob = null,
+  genieFileId = null,
   initialMatch,
   compact = false,
 }: GenieArchiveDrawerProps) {
   const [open, setOpen] = useState(false);
-  const [linkedEntry, setLinkedEntry] = useState<PatientIndexEntry | null>(initialMatch.linked);
+  const [match, setMatch] = useState<GenieMatchResult>(
+    initialMatch ?? {
+      configured: true,
+      linked: null,
+      autoLoadEntry: null,
+      candidates: [],
+    },
+  );
+  const [matchLoaded, setMatchLoaded] = useState(Boolean(initialMatch));
+  const [linkedEntry, setLinkedEntry] = useState<PatientIndexEntry | null>(match.linked);
   const [activeEntry, setActiveEntry] = useState<PatientIndexEntry | null>(
-    initialMatch.linked ?? initialMatch.autoLoadEntry,
+    match.linked ?? match.autoLoadEntry,
   );
   const [showPicker, setShowPicker] = useState(
-    !(initialMatch.linked ?? initialMatch.autoLoadEntry),
+    !(match.linked ?? match.autoLoadEntry),
   );
+
+  // Lazy non-blocking Genie match lookup so patient page SSR stays fast
+  useEffect(() => {
+    if (matchLoaded) return;
+    let cancelled = false;
+    findGenieMatchesForPatient(patientName, patientDob, genieFileId)
+      .then((res) => {
+        if (cancelled) return;
+        setMatch(res);
+        setMatchLoaded(true);
+        setLinkedEntry(res.linked);
+        const preferred = res.linked ?? res.autoLoadEntry;
+        setActiveEntry(preferred);
+        setShowPicker(!preferred);
+      })
+      .catch(() => {
+        if (!cancelled) setMatchLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [matchLoaded, patientName, patientDob, genieFileId]);
   const [parsedXml, setParsedXml] = useState<ParsedGenieXml | null>(null);
   const [matchedLetters, setMatchedLetters] = useState<Record<string, LetterIndexEntry>>({});
   const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
@@ -135,7 +171,7 @@ export function GenieArchiveDrawer({
   const [savingLink, setSavingLink] = useState(false);
 
   async function loadPatientRecord(entry: PatientIndexEntry) {
-    if (!initialMatch.configured) return;
+    if (!match.configured) return;
     setLoadingXml(true);
     setXmlError(null);
     try {
@@ -159,11 +195,11 @@ export function GenieArchiveDrawer({
   }
 
   useEffect(() => {
-    if (!open || !initialMatch.configured) return;
+    if (!open || !match.configured || !matchLoaded) return;
     if (activeEntry && !showPicker && loadedFilePath !== activeEntry.filePath && !loadingXml) {
       void loadPatientRecord(activeEntry);
     }
-  }, [open, activeEntry, showPicker, loadedFilePath]);
+  }, [open, activeEntry, showPicker, loadedFilePath, match.configured, matchLoaded]);
 
   useEffect(() => {
     if (!open || !showPicker) return;
@@ -260,7 +296,7 @@ export function GenieArchiveDrawer({
     );
   }, [parsedXml, activeTab, tabQuery]);
 
-  const matchCount = initialMatch.candidates.length;
+  const matchCount = match.candidates.length;
   const isLinked = Boolean(linkedEntry);
 
   return (
@@ -387,7 +423,7 @@ export function GenieArchiveDrawer({
           )}
         </SheetHeader>
 
-        {!initialMatch.configured && (
+        {matchLoaded && !match.configured && (
           <div className="m-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 flex gap-3">
             <AlertCircle className="h-5 w-5 shrink-0 text-amber-600 mt-0.5" />
             <div>
@@ -411,13 +447,13 @@ export function GenieArchiveDrawer({
               </div>
             )}
 
-            {initialMatch.candidates.length > 0 && (
+            {match.candidates.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Suggested Matches ({initialMatch.candidates.length})
+                  Suggested Matches ({match.candidates.length})
                 </h3>
                 <div className="space-y-2">
-                  {initialMatch.candidates.map((candidate) => (
+                  {match.candidates.map((candidate) => (
                     <CandidateRow
                       key={candidate.entry.filePath}
                       candidate={candidate}

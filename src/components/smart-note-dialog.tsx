@@ -45,7 +45,8 @@ import {
     Stethoscope,
     MessageSquareText,
 } from 'lucide-react';
-import { prepareSmartNoteGeneration, generateClinicalDocuments, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
+import { prepareSmartNoteGeneration, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
+import { useAiJobQueue } from '@/components/ai-job-queue-provider';
 import { CONSULT_NOTE_MODEL, CONSULT_LETTER_MODEL } from '@/lib/model-config';
 import { toast } from 'sonner';
 import { useRouter, usePathname } from 'next/navigation';
@@ -109,6 +110,7 @@ export function SmartNoteDialog({
     const [isPreparing, setIsPreparing] = useState(false);
     const [isGeneratingClinical, setIsGeneratingClinical] = useState(false);
     const [, setIsExtractingTasks] = useState(false);
+    const { startSmartNoteStreamJob } = useAiJobQueue();
     const isMountedRef = useRef(true);
     const router = useRouter();
     const pathname = usePathname();
@@ -475,102 +477,71 @@ export function SmartNoteDialog({
             }
 
             setGeneratedDocs({});
-            const docPromises: Array<Promise<void>> = [];
             const errors: string[] = [];
             const successArtifacts: string[] = [];
             const collected: { note?: string; letter?: string; summary?: string } = {};
             const collectedWarnings: string[] = [];
             const failedFlags = { note: false, letter: false, patientSummary: false };
 
-            if (generateNote) {
-                const noteCtx = {
-                    ...context,
-                    outputs: { ...context.outputs, generateNote: true, generateLetter: false, generatePatientSummary: false }
-                };
-                docPromises.push(
-                    generateClinicalDocuments(noteCtx).then((res) => {
-                        if (res.note?.status === 'success') {
-                            successArtifacts.push('Consult note');
-                            collected.note = res.note.content;
-                            if (isMountedRef.current) {
-                                setGeneratedDocs(prev => ({ ...prev, note: res.note?.content }));
-                                setGenerationState(prev => ({ ...prev, note: 'success' }));
-                            }
-                        } else {
-                            failedFlags.note = true;
-                            if (res.note?.error) errors.push(`Note generation failed: ${res.note.error.message}`);
-                            if (isMountedRef.current) setGenerationState(prev => ({ ...prev, note: 'error' }));
-                        }
-                    }).catch((err: any) => {
-                        failedFlags.note = true;
-                        errors.push(`Note generation failed: ${err?.message || 'Unknown error'}`);
-                        if (isMountedRef.current) setGenerationState(prev => ({ ...prev, note: 'error' }));
-                    })
-                );
-            }
-
-            if (generateLetter) {
-                const letterCtx = {
-                    ...context,
-                    outputs: { ...context.outputs, generateNote: false, generateLetter: true, generatePatientSummary: false }
-                };
-                docPromises.push(
-                    generateClinicalDocuments(letterCtx).then((res) => {
-                        if (res.letter?.status === 'success') {
-                            successArtifacts.push('Referrer letter');
-                            collected.letter = res.letter.content;
-                            if (res.letter.warnings?.length) {
-                                collectedWarnings.push(...res.letter.warnings);
-                                if (isMountedRef.current) {
-                                    setLetterWarnings(res.letter.warnings);
-                                }
-                            }
-                            if (isMountedRef.current) {
-                                setGeneratedDocs(prev => ({ ...prev, letter: res.letter?.content }));
-                                setGenerationState(prev => ({ ...prev, letter: 'success' }));
-                            }
-                        } else {
-                            failedFlags.letter = true;
-                            if (res.letter?.error) errors.push(`Letter generation failed: ${res.letter.error.message}`);
-                            if (isMountedRef.current) setGenerationState(prev => ({ ...prev, letter: 'error' }));
-                        }
-                    }).catch((err: any) => {
-                        failedFlags.letter = true;
-                        errors.push(`Letter generation failed: ${err?.message || 'Unknown error'}`);
-                        if (isMountedRef.current) setGenerationState(prev => ({ ...prev, letter: 'error' }));
-                    })
-                );
-            }
-
-            if (generatePatientSummary) {
-                const summaryCtx = {
-                    ...context,
-                    outputs: { ...context.outputs, generateNote: false, generateLetter: false, generatePatientSummary: true }
-                };
-                docPromises.push(
-                    generateClinicalDocuments(summaryCtx).then((res) => {
-                        if (res.patientSummary?.status === 'success') {
-                            successArtifacts.push('Patient summary');
-                            collected.summary = res.patientSummary.content;
-                            if (isMountedRef.current) {
-                                setGeneratedDocs(prev => ({ ...prev, patientSummary: res.patientSummary?.content }));
-                                setGenerationState(prev => ({ ...prev, patientSummary: 'success' }));
-                            }
-                        } else {
-                            failedFlags.patientSummary = true;
-                            if (res.patientSummary?.error) errors.push(`Patient summary generation failed: ${res.patientSummary.error.message}`);
-                            if (isMountedRef.current) setGenerationState(prev => ({ ...prev, patientSummary: 'error' }));
-                        }
-                    }).catch((err: any) => {
-                        failedFlags.patientSummary = true;
-                        errors.push(`Patient summary generation failed: ${err?.message || 'Unknown error'}`);
-                        if (isMountedRef.current) setGenerationState(prev => ({ ...prev, patientSummary: 'error' }));
-                    })
-                );
-            }
+            const streamCtx = {
+                ...context,
+                outputs: {
+                    ...context.outputs,
+                    generateNote,
+                    generateLetter,
+                    generatePatientSummary,
+                },
+            };
 
             try {
-                await Promise.all(docPromises);
+                await startSmartNoteStreamJob(streamCtx, {
+                    onPartial: (key, res) => {
+                        if (key === 'note') {
+                            if (res.status === 'success') {
+                                successArtifacts.push('Consult note');
+                                collected.note = res.content;
+                                if (isMountedRef.current) {
+                                    setGeneratedDocs(prev => ({ ...prev, note: res.content }));
+                                    setGenerationState(prev => ({ ...prev, note: 'success' }));
+                                }
+                            } else if (res.status === 'failed') {
+                                failedFlags.note = true;
+                                if (res.error) errors.push(`Note generation failed: ${res.error.message}`);
+                                if (isMountedRef.current) setGenerationState(prev => ({ ...prev, note: 'error' }));
+                            }
+                        } else if (key === 'letter') {
+                            if (res.status === 'success') {
+                                successArtifacts.push('Referrer letter');
+                                collected.letter = res.content;
+                                if (res.warnings?.length) {
+                                    collectedWarnings.push(...res.warnings);
+                                    if (isMountedRef.current) setLetterWarnings(res.warnings);
+                                }
+                                if (isMountedRef.current) {
+                                    setGeneratedDocs(prev => ({ ...prev, letter: res.content }));
+                                    setGenerationState(prev => ({ ...prev, letter: 'success' }));
+                                }
+                            } else if (res.status === 'failed') {
+                                failedFlags.letter = true;
+                                if (res.error) errors.push(`Letter generation failed: ${res.error.message}`);
+                                if (isMountedRef.current) setGenerationState(prev => ({ ...prev, letter: 'error' }));
+                            }
+                        } else if (key === 'patientSummary') {
+                            if (res.status === 'success') {
+                                successArtifacts.push('Patient summary');
+                                collected.summary = res.content;
+                                if (isMountedRef.current) {
+                                    setGeneratedDocs(prev => ({ ...prev, patientSummary: res.content }));
+                                    setGenerationState(prev => ({ ...prev, patientSummary: 'success' }));
+                                }
+                            } else if (res.status === 'failed') {
+                                failedFlags.patientSummary = true;
+                                if (res.error) errors.push(`Patient summary generation failed: ${res.error.message}`);
+                                if (isMountedRef.current) setGenerationState(prev => ({ ...prev, patientSummary: 'error' }));
+                            }
+                        }
+                    },
+                });
 
                 if (isMountedRef.current) {
                     setIsGeneratingClinical(false);
@@ -1377,10 +1348,19 @@ export function SmartNoteDialog({
                         <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => handleOpenChange(false)}
-                            disabled={isPreparing || isGeneratingClinical}
+                            onClick={() => {
+                                if (isGeneratingClinical) {
+                                    toast.info('Generating in background — check bottom-right tray');
+                                }
+                                handleOpenChange(false);
+                            }}
+                            disabled={isPreparing}
                         >
-                            {hasGenerationActivity && !isPreparing && !isGeneratingClinical ? 'Close' : 'Cancel'}
+                            {isGeneratingClinical
+                                ? 'Run in Background'
+                                : hasGenerationActivity && !isPreparing
+                                    ? 'Close'
+                                    : 'Cancel'}
                         </Button>
                         <div className="flex items-center gap-2">
                             <Button

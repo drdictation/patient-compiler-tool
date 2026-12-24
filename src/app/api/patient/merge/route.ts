@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { isAuthenticated } from '@/lib/auth';
+import { invalidateAllCaches } from '@/lib/server-cache';
 
 export async function POST(request: Request) {
     if (!(await isAuthenticated())) {
@@ -101,6 +102,8 @@ export async function POST(request: Request) {
                 reason: 'Manual bulk merge from dashboard'
             });
         }
+
+        invalidateAllCaches();
 
         return NextResponse.json({ success: true });
     } catch (error: any) {

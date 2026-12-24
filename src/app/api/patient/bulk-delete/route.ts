@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { isAuthenticated } from '@/lib/auth';
+import { invalidateAllCaches } from '@/lib/server-cache';
 
 export async function POST(request: Request) {
     if (!(await isAuthenticated())) {
@@ -41,6 +42,8 @@ export async function POST(request: Request) {
             await supabase.from('source_record_cache').delete().eq('canonical_patient_id', id);
             await supabase.from('canonical_patient').delete().eq('id', id);
         }
+
+        invalidateAllCaches();
 
         return NextResponse.json({ success: true, count: ids.length });
     } catch (error: any) {

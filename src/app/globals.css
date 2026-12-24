@@ -187,3 +187,13 @@
 .markdown-content h3 {
   font-size: 1rem;
 }
+
+/* Subtle visual distinction when running locally on Mac */
+html.local-mode body {
+  background-color: #eefaf4;
+}
+
+html.local-mode .sticky {
+  border-bottom-color: #6ee7b7;
+  background-color: #f4fcf8;
+}
