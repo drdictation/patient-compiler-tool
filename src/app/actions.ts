@@ -1429,6 +1429,8 @@ export async function suggestPatientForInboxItem(itemId: string): Promise<{
 /**
  * Fetch the latest version content of a patient's note or letter.
  */
+import { detectAiConsent, AiConsentResult } from '@/lib/ai-consent';
+
 export interface PatientArtifactCacheItem {
     internalNote?: string | null;
     internalNoteDate?: string | null;
@@ -1436,6 +1438,8 @@ export interface PatientArtifactCacheItem {
     referrerLetterDate?: string | null;
     patientSummary?: string | null;
     patientSummaryDate?: string | null;
+    aiConsent?: AiConsentResult | null;
+    aiConsentDate?: string | null;
 }
 
 /**
@@ -1497,7 +1501,7 @@ export async function getBatchPatientArtifacts(
                 versions:artifact_version(version_number, content, created_at)
             `)
             .in('encounter_id', encounterIds)
-            .in('artifact_type', ['INTERNAL_NOTE', 'REFERRER_LETTER', 'REFERRAL_LETTER', 'PATIENT_SUMMARY']);
+            .in('artifact_type', ['RAW_TRANSCRIPT', 'INTERNAL_NOTE', 'REFERRER_LETTER', 'REFERRAL_LETTER', 'PATIENT_SUMMARY']);
 
         if (artError || !artifacts || artifacts.length === 0) {
             return result;
@@ -1564,6 +1568,10 @@ export async function getBatchPatientArtifacts(
                     item.patientSummary = content;
                     item.patientSummaryDate = enc.encounter_date;
                 }
+            } else if (art.artifact_type === 'RAW_TRANSCRIPT') {
+                // Sorted newest-to-oldest, so overwriting leaves the earliest (new consult) transcript
+                item.aiConsent = detectAiConsent(content);
+                item.aiConsentDate = enc.encounter_date;
             }
         }
     } catch (e) {

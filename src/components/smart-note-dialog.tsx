@@ -58,6 +58,8 @@ import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
 import { copyMarkdownAsRichHtml } from '@/lib/clipboard';
 import { scanLetterRiskPhrases, hasLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
+import { AiConsentBadge } from '@/components/ai-consent-badge';
+import { AiConsentResult } from '@/lib/ai-consent';
 
 interface SmartNoteDialogProps {
     patientId: string;
@@ -65,6 +67,8 @@ interface SmartNoteDialogProps {
     asMobileButton?: boolean;
     mode?: 'standard' | 'quick-record';
     priorNotes?: Array<{ id: string; encounterDate: string; label: string; content: string }>;
+    aiConsent?: AiConsentResult | null;
+    aiConsentDate?: string | null;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     onGenerated?: (patientId: string, artifacts: { note?: string; letter?: string; summary?: string }) => void;
@@ -90,6 +94,8 @@ export function SmartNoteDialog({
     asMobileButton = false,
     mode = 'standard',
     priorNotes = [],
+    aiConsent = null,
+    aiConsentDate = null,
     open: controlledOpen,
     onOpenChange: controlledOnOpenChange,
     onGenerated
@@ -803,6 +809,9 @@ export function SmartNoteDialog({
                                 <Sparkles className="h-4 w-4 text-amber-500 flex-shrink-0" />
                             )}
                             <span className="font-semibold text-slate-900 truncate">{patientName}</span>
+                            {aiConsent && (
+                                <AiConsentBadge result={aiConsent} dateLabel={aiConsentDate ?? undefined} />
+                            )}
                             {isRecording && (
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 text-red-700 border border-red-200 flex-shrink-0">
                                     <span className="w-2 h-2 bg-red-600 rounded-full animate-pulse" />

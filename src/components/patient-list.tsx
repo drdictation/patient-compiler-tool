@@ -25,6 +25,7 @@ import { SmartNoteDialog } from '@/components/smart-note-dialog';
 import { QuickNoteDialog } from '@/components/quick-note-dialog';
 import { TodayListDialog } from '@/components/today-list-dialog';
 import { ReferralIntakeDialog } from '@/components/referral-intake-dialog';
+import { AiConsentBadge } from '@/components/ai-consent-badge';
 
 interface Patient {
     id: string;
@@ -1359,7 +1360,13 @@ export function PatientList({
                                                     </div>
                                                 </td>
                                                 <td className="py-3 px-4">
-                                                    <div className="flex items-center gap-2">
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        {cached?.aiConsent && (
+                                                            <AiConsentBadge
+                                                                result={cached.aiConsent}
+                                                                dateLabel={cached.aiConsentDate ?? undefined}
+                                                            />
+                                                        )}
                                                         {viewMode === 'today' && (
                                                             seenToday ? (
                                                                 <span className="text-emerald-700 text-[11px] border border-emerald-200 bg-emerald-50 px-2 py-0.5 rounded-full font-medium">
@@ -1645,6 +1652,8 @@ export function PatientList({
                     patientName={activeRecordPatient.name}
                     mode="quick-record"
                     priorNotes={activePriorNotes}
+                    aiConsent={artifactCache[activeRecordPatient.id]?.aiConsent ?? null}
+                    aiConsentDate={artifactCache[activeRecordPatient.id]?.aiConsentDate ?? null}
                     open={!!activeRecordPatient}
                     onOpenChange={(isOpen) => {
                         if (!isOpen) setActiveRecordPatient(null);
