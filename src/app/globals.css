@@ -188,6 +188,15 @@
   font-size: 1rem;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
+.safe-area-inset-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
 /* Subtle visual distinction when running locally on Mac */
 html.local-mode body {
   background-color: #eefaf4;

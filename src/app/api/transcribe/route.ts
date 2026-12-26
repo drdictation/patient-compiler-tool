@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
 import { fetchWithRetryAndTimeout } from '@/lib/llm-request';
 import { estimateAudioCost, logLLMCall } from '@/lib/llm';
+import { getAudioFileExtension } from '@/lib/audio/format';
 
 export const maxDuration = 60; // 60 seconds maximum (Vercel hobby plan max is 60s, pro is 300s)
 
@@ -38,8 +39,14 @@ export async function POST(request: Request) {
             );
         }
 
+        const fileName = (file as File).name || '';
+        const nameExtMatch = fileName.match(/\.([a-z0-9]+)$/i);
+        const ext = nameExtMatch
+            ? nameExtMatch[1].toLowerCase()
+            : getAudioFileExtension(file.type);
+
         const groqFormData = new FormData();
-        groqFormData.append('file', file, 'audio.webm');
+        groqFormData.append('file', file, `audio.${ext}`);
         groqFormData.append('model', 'whisper-large-v3-turbo');
         groqFormData.append('response_format', 'verbose_json');
 

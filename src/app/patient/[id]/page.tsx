@@ -17,6 +17,7 @@ import { PatientContentView } from '@/components/patient-content-view';
 import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { GenieArchiveDrawer } from '@/components/genie-archive-drawer';
 import { LocalModeAction } from '@/components/local-mode-ui';
+import { AudioDraftRecoveryBanner } from '@/components/audio-draft-recovery-banner';
 import { buildPriorNotesFromTimeline } from '@/lib/clinical-snapshot';
 import { notFound } from 'next/navigation';
 
@@ -40,7 +41,7 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
     return (
         <div className="w-full min-h-screen flex flex-col bg-gray-50/50">
             {/* Sticky Header */}
-            <div className="bg-white border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-20 shadow-sm print:hidden">
+            <div className="bg-white border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-20 shadow-sm w-full max-w-full overflow-x-clip print:hidden">
                 {/* Back button */}
                 <Link href="/">
                     <Button variant="ghost" size="icon" className="-ml-1 flex-shrink-0">
@@ -76,7 +77,7 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
                     {patient.identity_verified && <Badge variant="outline" className="border-green-200 text-green-700 bg-green-50">Verified</Badge>}
                     <LocalModeAction />
                 </div>
-                <div className="sm:hidden flex items-center gap-1.5">
+                <div className="sm:hidden flex items-center gap-1.5 shrink-0">
                     <CreateDocumentDialog patientId={patient.id} patientName={patient.display_name} encounters={encounterOptions} asIconButton />
                     <GenieArchiveDrawer
                         patientId={patient.id}
@@ -93,6 +94,9 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
             <div className="flex-1 flex print:block">
                 {/* Main Content Area - Add bottom padding on mobile for action bar */}
                 <main className="flex-1 overflow-y-auto print:overflow-visible pb-24 md:pb-0">
+                    <div className="px-4 pt-3 md:hidden">
+                        <AudioDraftRecoveryBanner patientId={patient.id} />
+                    </div>
                     <PatientContentView
                         patient={patient}
                         timeline={timeline}

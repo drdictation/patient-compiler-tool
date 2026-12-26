@@ -70,6 +70,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { getMelbourneDate } from '@/lib/date-time';
 import ReactMarkdown from 'react-markdown';
 import { requestScreenWakeLock, releaseScreenWakeLock } from '@/lib/audio/wake-lock';
+import { getSupportedAudioMimeType, getAudioFileExtension, createMediaRecorder } from '@/lib/audio/format';
 import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
 import { copyMarkdownAsRichHtml } from '@/lib/clipboard';
@@ -293,9 +294,7 @@ export function SmartNoteDialog({
             streamRef.current = stream;
             await requestScreenWakeLock();
 
-            const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-                ? 'audio/webm;codecs=opus'
-                : 'audio/webm';
+            const mimeType = getSupportedAudioMimeType();
             mimeTypeRef.current = mimeType;
 
             audioSegmentsRef.current = [];
@@ -328,10 +327,7 @@ export function SmartNoteDialog({
                 finalizeCurrentSegment();
 
                 if (streamRef.current && isRecordingRef.current) {
-                    const newRecorder = new MediaRecorder(streamRef.current, {
-                        mimeType,
-                        audioBitsPerSecond: 16000,
-                    });
+                    const newRecorder = createMediaRecorder(streamRef.current, mimeType, 16000);
 
                     newRecorder.ondataavailable = handleDataAvailable;
                     newRecorder.onstop = handleStop;
@@ -365,10 +361,7 @@ export function SmartNoteDialog({
                 }
             };
 
-            const mediaRecorder = new MediaRecorder(stream, {
-                mimeType,
-                audioBitsPerSecond: 16000,
-            });
+            const mediaRecorder = createMediaRecorder(stream, mimeType, 16000);
 
             mediaRecorder.ondataavailable = handleDataAvailable;
             mediaRecorder.onstop = handleStop;
@@ -724,7 +717,8 @@ export function SmartNoteDialog({
                 }
 
                 const formData = new FormData();
-                formData.append('file', segmentBlob, `recording-part-${i + 1}.webm`);
+                const ext = getAudioFileExtension(segmentBlob.type || mimeTypeRef.current);
+                formData.append('file', segmentBlob, `recording-part-${i + 1}.${ext}`);
 
                 const response = await fetch('/api/transcribe', {
                     method: 'POST',

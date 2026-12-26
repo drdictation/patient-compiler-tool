@@ -22,10 +22,12 @@ import { isRosterExpired, formatRosterExpiryRemaining, getMelbourneDate } from '
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
 import { scanLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
 import { SmartNoteDialog } from '@/components/smart-note-dialog';
+import { MobileConsultSheet } from '@/components/mobile-consult-sheet';
 import { QuickNoteDialog } from '@/components/quick-note-dialog';
 import { TodayListDialog } from '@/components/today-list-dialog';
 import { ReferralIntakeDialog } from '@/components/referral-intake-dialog';
 import { AiConsentBadge } from '@/components/ai-consent-badge';
+import { AudioDraftRecoveryBanner } from '@/components/audio-draft-recovery-banner';
 
 interface Patient {
     id: string;
@@ -279,6 +281,7 @@ export function PatientList({
 
     // Managing Filters
     const [activeRecordPatient, setActiveRecordPatient] = useState<{ id: string; name: string } | null>(null);
+    const [activeMobileConsultPatient, setActiveMobileConsultPatient] = useState<{ id: string; name: string } | null>(null);
     const [activePriorNotes, setActivePriorNotes] = useState<PriorNoteInput[]>([]);
 
     // Initial server roster validation
@@ -308,12 +311,13 @@ export function PatientList({
     const [isPreFetching, setIsPreFetching] = useState(false);
 
     // Hydrate full prior-note history when opening the Record cockpit from home list
+    const activePatientForPriorNotes = activeRecordPatient || activeMobileConsultPatient;
     useEffect(() => {
-        if (!activeRecordPatient) {
+        if (!activePatientForPriorNotes) {
             setActivePriorNotes([]);
             return;
         }
-        const cached = artifactCacheRef.current[activeRecordPatient.id];
+        const cached = artifactCacheRef.current[activePatientForPriorNotes.id];
         if (cached?.internalNote) {
             setActivePriorNotes([{
                 id: 'prep-brief',
@@ -326,7 +330,7 @@ export function PatientList({
         }
 
         let cancelled = false;
-        getPatientPriorNotes(activeRecordPatient.id)
+        getPatientPriorNotes(activePatientForPriorNotes.id)
             .then((notes) => {
                 if (!cancelled && notes.length > 0) {
                     setActivePriorNotes(notes);
@@ -339,7 +343,7 @@ export function PatientList({
         return () => {
             cancelled = true;
         };
-    }, [activeRecordPatient]);
+    }, [activePatientForPriorNotes]);
 
     // Load Today's patient IDs and cached artifacts from localStorage and server roster on mount
     useEffect(() => {
@@ -793,7 +797,7 @@ export function PatientList({
     // Global paste listener on Today's tab
     useEffect(() => {
         const handleGlobalPaste = (e: ClipboardEvent) => {
-            if (e.defaultPrevented || viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient || !!activeQuickNotePatient) return;
+            if (e.defaultPrevented || viewMode !== 'today' || isTodayDialogOpen || isReferralIntakeOpen || !!activeRecordPatient || !!activeMobileConsultPatient || !!activeQuickNotePatient) return;
             const items = e.clipboardData?.items;
             if (!items) return;
             for (let i = 0; i < items.length; i++) {
@@ -810,7 +814,7 @@ export function PatientList({
 
         window.addEventListener('paste', handleGlobalPaste);
         return () => window.removeEventListener('paste', handleGlobalPaste);
-    }, [viewMode, isTodayDialogOpen, isReferralIntakeOpen, activeRecordPatient, activeQuickNotePatient]);
+    }, [viewMode, isTodayDialogOpen, isReferralIntakeOpen, activeRecordPatient, activeMobileConsultPatient, activeQuickNotePatient]);
 
     // Directory lookup to resolve patients on today's list even when initialPatients is filtered
     const patientLookup = useMemo(() => {
@@ -963,21 +967,23 @@ export function PatientList({
     };
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 w-full min-w-0">
+            <AudioDraftRecoveryBanner />
+
             {/* --- VIEW MODE TABS & TODAY'S LIST SETUP --- */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit border border-slate-200">
+                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-full sm:w-fit border border-slate-200">
                     <button
                         type="button"
                         onClick={() => setViewMode('today')}
-                        className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                        className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                             viewMode === 'today'
                                 ? 'bg-white text-indigo-700 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900'
                         }`}
                     >
-                        <Calendar className="h-3.5 w-3.5 text-indigo-600" />
-                        <span>Today's List</span>
+                        <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                        <span>Today&apos;s List</span>
                         {todayPatientIds.length > 0 && (
                             <span className="bg-indigo-100 text-indigo-700 text-[10px] font-bold px-1.5 py-0.2 rounded-full">
                                 {todayPatientIds.length}
@@ -991,7 +997,7 @@ export function PatientList({
                     <button
                         type="button"
                         onClick={() => setViewMode('all')}
-                        className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                        className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                             viewMode === 'all'
                                 ? 'bg-white text-slate-900 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900'
@@ -1018,7 +1024,7 @@ export function PatientList({
                     <Button
                         size="sm"
                         onClick={() => setIsReferralIntakeOpen(true)}
-                        className="h-8 px-3 gap-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-all shadow-2xs rounded-lg"
+                        className="hidden sm:inline-flex h-8 px-3 gap-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-all shadow-2xs rounded-lg"
                     >
                         <FileScan className="h-3.5 w-3.5" />
                         <span>Paste Referral</span>
@@ -1031,7 +1037,7 @@ export function PatientList({
                         onClick={handleTodayScreenshotClick}
                         onPaste={handleTodayScreenshotPaste}
                         title="Paste an appointment screenshot from the clipboard"
-                        className="h-8 px-3 gap-1.5 text-xs font-semibold border-indigo-200 text-indigo-700"
+                        className="hidden sm:inline-flex h-8 px-3 gap-1.5 text-xs font-semibold border-indigo-200 text-indigo-700"
                     >
                         <ClipboardList className="h-3.5 w-3.5" />
                         <span>Paste Schedule</span>
@@ -1044,7 +1050,7 @@ export function PatientList({
                         className="h-8 px-3 gap-1.5 text-xs font-semibold border-indigo-200 text-indigo-700 bg-indigo-50/50 hover:bg-indigo-100 hover:text-indigo-800 transition-all shadow-2xs"
                     >
                         <ClipboardList className="h-3.5 w-3.5 text-indigo-600" />
-                        <span>Set Up Today's List</span>
+                        <span>Set Up Today&apos;s List</span>
                     </Button>
                 </div>
             </div>
@@ -1052,13 +1058,13 @@ export function PatientList({
             {/* --- TODAY'S LIST SCHEDULE STATUS BANNER --- */}
             {viewMode === 'today' && sortedTodayPatients.length > 0 && (
                 <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex h-2.5 w-2.5 relative">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <div className="flex h-2.5 w-2.5 relative shrink-0">
                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
                         </div>
                         <span className="font-semibold text-indigo-950">
-                            Today's Schedule ({sortedTodayPatients.length} patient{sortedTodayPatients.length !== 1 ? 's' : ''})
+                            Today&apos;s Schedule ({sortedTodayPatients.length} patient{sortedTodayPatients.length !== 1 ? 's' : ''})
                         </span>
                         {timeRemainingText && (
                             <span
@@ -1082,7 +1088,7 @@ export function PatientList({
                             )}
                         </span>
                     </div>
-                    <div className="flex items-center gap-1.5 sm:gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                         <Button
                             size="sm"
                             variant="ghost"
@@ -1155,7 +1161,7 @@ export function PatientList({
                             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                             <Input
                                 placeholder={viewMode === 'today' ? "Filter today's list..." : "Search name, referrer..."}
-                                className="pl-9"
+                                className="pl-9 text-base md:text-sm"
                                 value={search}
                                 onChange={(e) => setSearch(e.target.value)}
                             />
@@ -1209,15 +1215,15 @@ export function PatientList({
                         {/* Floating Bulk Actions Toolbar */}
                         {selectedIds.length > 0 && (
                             <div
-                                className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[999] bg-[#020617] text-white px-8 py-5 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.5)] flex items-center gap-8 border border-white/20 scale-105"
+                                className="fixed bottom-4 sm:bottom-12 left-1/2 -translate-x-1/2 z-[999] bg-[#020617] text-white w-[calc(100%-2rem)] max-w-md sm:w-auto sm:max-w-none px-4 sm:px-8 py-3 sm:py-5 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.5)] flex items-center justify-between sm:justify-start gap-3 sm:gap-8 border border-white/20 sm:scale-105"
                                 style={{ backgroundColor: '#020617', color: 'white' }}
                             >
-                                <div className="flex items-center gap-4 border-r border-slate-700 pr-8">
-                                    <span className="bg-blue-600 text-white w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold shadow-lg">
+                                <div className="flex items-center gap-2.5 sm:gap-4 border-r border-slate-700 pr-3 sm:pr-8 min-w-0">
+                                    <span className="bg-blue-600 text-white w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold shadow-lg shrink-0">
                                         {selectedIds.length}
                                     </span>
-                                    <div className="flex flex-col">
-                                        <span className="text-sm font-bold tracking-tight text-white leading-tight">Patients Selected</span>
+                                    <div className="flex flex-col min-w-0">
+                                        <span className="text-xs sm:text-sm font-bold tracking-tight text-white leading-tight truncate">Selected</span>
                                         <button
                                             onClick={() => setSelectedIds([])}
                                             className="text-slate-400 hover:text-white transition-colors text-[10px] text-left hover:underline"
@@ -1227,26 +1233,26 @@ export function PatientList({
                                     </div>
                                 </div>
 
-                                <div className="flex items-center gap-4">
+                                <div className="flex items-center gap-1.5 sm:gap-4 shrink-0">
                                     <Button
                                         size="default"
                                         variant="ghost"
-                                        className="text-white hover:bg-red-500 hover:text-white gap-2 h-11 px-5 transition-all font-semibold"
+                                        className="text-white hover:bg-red-500 hover:text-white gap-1.5 sm:gap-2 h-9 sm:h-11 px-2.5 sm:px-5 text-xs sm:text-sm transition-all font-semibold"
                                         onClick={handleBulkDelete}
                                         disabled={loading}
                                     >
-                                        <Trash2 className="h-5 w-5" />
+                                        <Trash2 className="h-4 w-4 sm:h-5 sm:w-5" />
                                         Delete
                                     </Button>
-                                    <div className="w-[1px] h-8 bg-slate-700 mx-1" />
+                                    <div className="w-[1px] h-6 sm:h-8 bg-slate-700 mx-0.5 sm:mx-1" />
                                     <Button
                                         size="default"
                                         variant="ghost"
-                                        className="text-white hover:bg-blue-600 hover:text-white gap-2 h-11 px-5 transition-all font-semibold"
+                                        className="text-white hover:bg-blue-600 hover:text-white gap-1.5 sm:gap-2 h-9 sm:h-11 px-2.5 sm:px-5 text-xs sm:text-sm transition-all font-semibold"
                                         onClick={handleMerge}
                                         disabled={loading}
                                     >
-                                        <Merge className="h-5 w-5" />
+                                        <Merge className="h-4 w-4 sm:h-5 sm:w-5" />
                                         Merge
                                     </Button>
                                 </div>
@@ -1509,17 +1515,17 @@ export function PatientList({
                                 return (
                                     <div
                                         key={patient.id}
-                                        className={`bg-white border rounded-lg p-4 shadow-sm transition-all active:scale-[0.98] active:bg-slate-50 ${selectedIds.includes(patient.id) ? 'ring-2 ring-primary' : ''}`}
+                                        className={`bg-white border rounded-xl p-3.5 shadow-sm transition-all active:bg-slate-50 w-full min-w-0 overflow-hidden ${selectedIds.includes(patient.id) ? 'ring-2 ring-primary' : ''}`}
                                     >
-                                        <div className="flex items-start justify-between gap-3">
-                                            <div className="flex items-start gap-3 flex-1 min-w-0">
+                                        <div className="flex items-start justify-between gap-2 min-w-0">
+                                            <div className="flex items-start gap-2.5 flex-1 min-w-0">
                                                 <Checkbox
                                                     checked={selectedIds.includes(patient.id)}
                                                     onCheckedChange={() => toggleSelect(patient.id)}
-                                                    className="mt-1"
+                                                    className="mt-1 shrink-0"
                                                 />
                                                 <div className="flex-1 min-w-0">
-                                                    <Link href={`/patient/${patient.id}`} className="block">
+                                                    <Link href={`/patient/${patient.id}`} className="block min-w-0">
                                                         <h3 className="font-semibold text-slate-900 truncate">
                                                             {patient.display_name}
                                                         </h3>
@@ -1528,7 +1534,7 @@ export function PatientList({
                                                                 Ref: {patient.referring_doctor}
                                                             </p>
                                                         )}
-                                                        <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
+                                                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-xs text-slate-500">
                                                             <span>Seen: {patient.last_seen ? new Date(patient.last_seen).toLocaleDateString() : 'Never'}</span>
                                                             {patient.next_recall_date && (
                                                                 <span className={new Date(patient.next_recall_date) < new Date() ? "text-red-500 font-medium" : ""}>
@@ -1539,13 +1545,13 @@ export function PatientList({
                                                     </Link>
                                                 </div>
                                             </div>
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex items-center gap-1 shrink-0">
                                                 {viewMode === 'today' ? (
                                                     <Button
                                                         size="sm"
                                                         variant="ghost"
                                                         onClick={(e) => handleRemoveFromTodayList(patient.id, e)}
-                                                        className="h-6 w-6 p-0 text-slate-400 hover:text-red-600 rounded-md"
+                                                        className="h-7 w-7 p-0 text-slate-400 hover:text-red-600 rounded-md"
                                                         title="Remove from Today's List"
                                                     >
                                                         <X className="h-3.5 w-3.5" />
@@ -1555,7 +1561,7 @@ export function PatientList({
                                                         size="sm"
                                                         variant="ghost"
                                                         onClick={(e) => handleAddToTodayList(patient.id, e)}
-                                                        className="h-6 px-1.5 text-[10px] text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 gap-0.5 rounded"
+                                                        className="h-7 px-1.5 text-[10px] text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 gap-0.5 rounded"
                                                         title="Add to Today"
                                                     >
                                                         <Plus className="h-3 w-3" />
@@ -1583,37 +1589,37 @@ export function PatientList({
                                             </div>
                                         </div>
 
-                                        {/* Mobile 1-Tap Record & Quick Actions */}
-                                        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                                            <Button
-                                                size="sm"
-                                                onClick={(e) => {
-                                                    e.preventDefault();
-                                                    e.stopPropagation();
-                                                    setActiveRecordPatient({ id: patient.id, name: patient.display_name });
-                                                }}
-                                                className="flex-1 h-10 gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold text-xs shadow-sm active:scale-[0.98] transition-all"
-                                            >
-                                                <Mic className="h-4 w-4" />
-                                                Record Consult
-                                            </Button>
-                                            {viewMode === 'today' && (
+                                        {/* Mobile 1-Tap Actions (2 clean wrapped rows, zero horizontal overflow) */}
+                                        <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
+                                            <div className="grid grid-cols-2 gap-2">
                                                 <Button
                                                     size="sm"
                                                     onClick={(e) => {
                                                         e.preventDefault();
                                                         e.stopPropagation();
+                                                        setActiveMobileConsultPatient({ id: patient.id, name: patient.display_name });
+                                                    }}
+                                                    className="h-10 gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold text-xs shadow-sm active:scale-[0.98] transition-all"
+                                                >
+                                                    <Mic className="h-4 w-4 shrink-0" />
+                                                    <span className="truncate">Record Consult</span>
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={(e) => {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
                                                         setActiveQuickNotePatient({ id: patient.id, name: patient.display_name });
                                                     }}
-                                                    className="h-10 w-10 p-0 shrink-0 rounded-xl bg-slate-950 hover:bg-slate-800 text-white shadow-sm active:scale-95 transition-all"
-                                                    title="Quick Add Note"
-                                                    aria-label={`Quick add note for ${patient.display_name}`}
+                                                    className="h-10 gap-1.5 rounded-xl border-slate-300 bg-slate-950 hover:bg-slate-800 text-white font-semibold text-xs shadow-sm active:scale-[0.98] transition-all"
                                                 >
-                                                    <Plus className="h-4 w-4" />
+                                                    <Plus className="h-4 w-4 shrink-0" />
+                                                    <span className="truncate">Dictate Note</span>
                                                 </Button>
-                                            )}
+                                            </div>
                                             {patient.encounter_count > 0 && (
-                                                <div className="flex items-center gap-1.5 flex-shrink-0">
+                                                <div className="flex flex-wrap items-center gap-1.5">
                                                     <QuickCopyButton
                                                         patientId={patient.id}
                                                         type="INTERNAL_NOTE"
@@ -1645,7 +1651,7 @@ export function PatientList({
                 </>
             )}
 
-            {/* Quick Record Dialog */}
+            {/* Quick Record Dialog (Desktop) */}
             {activeRecordPatient && (
                 <SmartNoteDialog
                     patientId={activeRecordPatient.id}
@@ -1658,6 +1664,20 @@ export function PatientList({
                     onOpenChange={(isOpen) => {
                         if (!isOpen) setActiveRecordPatient(null);
                     }}
+                    onGenerated={handleGenerated}
+                />
+            )}
+
+            {/* Resilient Mobile Consult Sheet (iPhone) */}
+            {activeMobileConsultPatient && (
+                <MobileConsultSheet
+                    open={!!activeMobileConsultPatient}
+                    onOpenChange={(isOpen) => {
+                        if (!isOpen) setActiveMobileConsultPatient(null);
+                    }}
+                    patientId={activeMobileConsultPatient.id}
+                    patientName={activeMobileConsultPatient.name}
+                    priorNotes={activePriorNotes}
                     onGenerated={handleGenerated}
                 />
             )}

@@ -6,13 +6,16 @@ const DB_NAME = 'pct_audio_cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'recording_drafts';
 
-interface AudioDraft {
-    id: string; // e.g. patientId or 'current_draft'
+export interface AudioDraft {
+    id: string; // e.g. 'active_consult_draft'
     patientId: string;
     patientName: string;
+    mode: 'consult' | 'dictation';
     noteType: string;
-    chunks: Blob[];
+    segments: Blob[]; // Completed segments
+    chunks: Blob[]; // In-progress chunks of current segment
     mimeType: string;
+    durationSeconds: number;
     updatedAt: number;
 }
 
@@ -38,14 +41,17 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 /**
- * Saves current recording chunks into local browser IndexedDB.
+ * Saves current recording segments & chunks into local browser IndexedDB.
  */
 export async function saveLocalAudioDraft(draft: {
     patientId: string;
     patientName: string;
+    mode?: 'consult' | 'dictation';
     noteType: string;
+    segments?: Blob[];
     chunks: Blob[];
     mimeType: string;
+    durationSeconds?: number;
 }): Promise<void> {
     try {
         const db = await openDB();
@@ -56,9 +62,12 @@ export async function saveLocalAudioDraft(draft: {
                 id: 'active_consult_draft',
                 patientId: draft.patientId,
                 patientName: draft.patientName,
+                mode: draft.mode ?? 'consult',
                 noteType: draft.noteType,
+                segments: draft.segments ?? [],
                 chunks: draft.chunks,
                 mimeType: draft.mimeType,
+                durationSeconds: draft.durationSeconds ?? 0,
                 updatedAt: Date.now(),
             };
             store.put(record);
@@ -80,7 +89,20 @@ export async function getLocalAudioDraft(): Promise<AudioDraft | null> {
             const tx = db.transaction(STORE_NAME, 'readonly');
             const store = tx.objectStore(STORE_NAME);
             const request = store.get('active_consult_draft');
-            request.onsuccess = () => resolve(request.result || null);
+            request.onsuccess = () => {
+                const raw = request.result;
+                if (!raw) {
+                    resolve(null);
+                    return;
+                }
+                resolve({
+                    ...raw,
+                    mode: raw.mode ?? 'consult',
+                    segments: Array.isArray(raw.segments) ? raw.segments : [],
+                    chunks: Array.isArray(raw.chunks) ? raw.chunks : [],
+                    durationSeconds: typeof raw.durationSeconds === 'number' ? raw.durationSeconds : 0,
+                });
+            };
             request.onerror = () => reject(request.error);
         });
     } catch {
