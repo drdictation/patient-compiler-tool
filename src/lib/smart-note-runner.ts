@@ -9,6 +9,13 @@ import { postProcessLetter } from '@/lib/letter-post-processing';
 import { PreparedSmartNoteContext, ClinicalGenerationResult } from '@/lib/generation/contracts';
 import { validateGeneratedLetter } from '@/lib/generation/letter-validation';
 import { invalidatePatientCache } from '@/lib/server-cache';
+import {
+    POST_CALL_PROMISES_DIRECTIVE,
+    SavedConsultPromise,
+    mapPromiseCategoryToTaskCategory,
+    stripAndParsePromises,
+} from '@/lib/generation/promises';
+import { detectSuggestedHandoutSlugs } from '@/lib/handouts';
 
 const NATURAL_LETTER_STYLE_DIRECTIVE = `
 NATURAL CLINICAL LETTER STYLE (CRITICAL):
@@ -140,10 +147,10 @@ export async function runSingleSmartNoteDoc(
         try {
             const promptKey = context.noteType === 'new_consult' ? 'NEW_CONSULT_NOTE' : 'REVIEW_CONSULT_NOTE';
             const prompt = PROMPTS[promptKey];
-            const systemInstructions = prompt
+            const systemInstructions = `${prompt
                 .replace('{{TRANSCRIPT}}', '')
                 .replaceAll('{{PATIENT_NAME}}', context.patientName)
-                .replaceAll('{{DATE}}', context.formattedDate || '');
+                .replaceAll('{{DATE}}', context.formattedDate || '')}\n\n${POST_CALL_PROMISES_DIRECTIVE}`;
 
             const genResult = await generateFromPrompt({
                 systemInstructions,
@@ -167,12 +174,67 @@ export async function runSingleSmartNoteDoc(
                 throw new Error(`Incomplete generation: provider reported finish reason as "${genResult.finishReason}"`);
             }
 
-            let content = genResult.content;
+            const { cleanNote, promises } = stripAndParsePromises(genResult.content);
+            let content = cleanNote;
             if (context.typedNotes) {
                 content = `${content.trim()}\n\n### Additional Clinical Notes\n${context.typedNotes}`;
             }
             const artifactId = await saveArtifactShared(context.encounterId, 'INTERNAL_NOTE', content);
-            return { status: 'success', artifactId, content };
+
+            const suggestedHandouts = detectSuggestedHandoutSlugs(
+                `${context.normalisedTranscript}\n${cleanNote}\n${context.typedNotes || ''}`
+            );
+
+            let savedPromises: SavedConsultPromise[] = [];
+            if (promises.length > 0) {
+                try {
+                    const { data: existingRows } = await supabase
+                        .from('patient_task')
+                        .select('id, task_description, task_category, evidence_quote, status')
+                        .eq('canonical_patient_id', context.patientId)
+                        .eq('source_encounter_id', context.encounterId)
+                        .eq('status', 'pending');
+
+                    const existing = (existingRows || []) as SavedConsultPromise[];
+                    const existingDescriptions = new Set(
+                        existing.map((r) => (r.task_description || '').trim().toLowerCase().replace(/\s+/g, ' '))
+                    );
+
+                    const newRows = promises
+                        .filter((p) => !existingDescriptions.has(p.description.trim().toLowerCase().replace(/\s+/g, ' ')))
+                        .map((p) => ({
+                            canonical_patient_id: context.patientId,
+                            task_description: p.description,
+                            task_category: mapPromiseCategoryToTaskCategory(p.category),
+                            evidence_quote: p.quote || null,
+                            confidence: 'high',
+                            source_encounter_id: context.encounterId,
+                            source_artifact_id: context.transcriptArtifactId,
+                            lifecycle_state: 'suggested',
+                            status: 'pending',
+                        }));
+
+                    let inserted: SavedConsultPromise[] = [];
+                    if (newRows.length > 0) {
+                        const { data: insertedData, error: insertError } = await supabase
+                            .from('patient_task')
+                            .insert(newRows)
+                            .select('id, task_description, task_category, evidence_quote, status');
+
+                        if (insertError) {
+                            console.warn('Post-call promises insert warning:', insertError.message);
+                        } else if (Array.isArray(insertedData)) {
+                            inserted = insertedData as SavedConsultPromise[];
+                        }
+                    }
+
+                    savedPromises = [...existing, ...inserted];
+                } catch (promiseErr) {
+                    console.warn('Post-call promises persistence warning:', promiseErr);
+                }
+            }
+
+            return { status: 'success', artifactId, content, savedPromises, suggestedHandouts };
         } catch (e: any) {
             console.error('Note generation failed:', e);
             return {

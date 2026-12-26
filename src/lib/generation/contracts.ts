@@ -66,6 +66,14 @@ export interface DocumentGenerationResult {
     content?: string;
     error?: GenerationError;
     warnings?: string[];
+    savedPromises?: Array<{
+        id: string;
+        task_description: string;
+        task_category: 'clinical' | 'administrative' | 'follow_up';
+        evidence_quote?: string | null;
+        status: 'pending' | 'completed';
+    }>;
+    suggestedHandouts?: string[];
 }
 
 export interface ClinicalGenerationResult {

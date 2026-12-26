@@ -19,9 +19,10 @@ export async function POST(
         return NextResponse.json({ error: 'Question is required' }, { status: 400 });
     }
 
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
-        return NextResponse.json({ error: 'Missing OPENAI_API_KEY' }, { status: 500 });
+    const openAiKey = process.env.OPENAI_API_KEY;
+    const openRouterKey = process.env.OPENROUTER_API_KEY;
+    if (!openAiKey && !openRouterKey) {
+        return NextResponse.json({ error: 'Missing OPENAI_API_KEY and OPENROUTER_API_KEY' }, { status: 500 });
     }
 
     try {
@@ -88,51 +89,116 @@ export async function POST(
 
         const inputPrompt = `Patient Record Context:\n${contextBlocks.join('\n\n')}\n\nQuestion: ${question.trim()}`;
 
-        const body = {
-            model: 'gpt-6-luna',
-            instructions: systemInstructions,
-            input: inputPrompt,
-            max_output_tokens: 500
-        };
+        let answer = '';
+        let openAiError: unknown = null;
 
-        const res = await fetchWithRetryAndTimeout({
-            operation: 'CLINICAL_GENERATION',
-            url: 'https://api.openai.com/v1/responses',
-            init: {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${apiKey}`
+        if (openAiKey) {
+            try {
+                const body = {
+                    model: 'gpt-6-luna',
+                    instructions: systemInstructions,
+                    input: inputPrompt,
+                    max_output_tokens: 500
+                };
+
+                const res = await fetchWithRetryAndTimeout({
+                    operation: 'CLINICAL_GENERATION',
+                    url: 'https://api.openai.com/v1/responses',
+                    init: {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${openAiKey}`
+                        },
+                        body: JSON.stringify(body)
+                    },
+                    model: 'gpt-6-luna',
+                    provider: 'openai'
+                });
+
+                const data = await res.json() as {
+                    output_text?: string;
+                    output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+                    usage?: { input_tokens?: number; output_tokens?: number };
+                };
+
+                const tokensIn = data.usage?.input_tokens || 0;
+                const tokensOut = data.usage?.output_tokens || 0;
+                await logLLMCall({
+                    provider: 'openai',
+                    model: 'gpt-6-luna',
+                    purpose: 'patient_chart_qa',
+                    patient_id: id,
+                    tokens_in: tokensIn,
+                    tokens_out: tokensOut,
+                    cost_usd: estimateLLMCost('gpt-6-luna', tokensIn, tokensOut) ?? 0,
+                    latency_ms: 0,
+                    success: true
+                });
+
+                answer = data.output_text || data.output
+                    ?.flatMap(item => item.content || [])
+                    .find(item => item.type === 'output_text')?.text || 'No response generated.';
+            } catch (err) {
+                openAiError = err;
+                const message = err instanceof Error ? err.message : String(err);
+                console.warn(`[Patient QA] OpenAI failed (${message})${openRouterKey ? ', falling back to OpenRouter' : ''}`);
+                if (!openRouterKey) throw err;
+            }
+        }
+
+        if (!answer && openRouterKey) {
+            const openRouterBody = {
+                model: 'openai/gpt-6-luna',
+                messages: [
+                    { role: 'system', content: systemInstructions },
+                    { role: 'user', content: inputPrompt }
+                ],
+                max_tokens: 500,
+                usage: { include: true }
+            };
+
+            const res = await fetchWithRetryAndTimeout({
+                operation: 'CLINICAL_GENERATION',
+                url: 'https://openrouter.ai/api/v1/chat/completions',
+                init: {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${openRouterKey}`
+                    },
+                    body: JSON.stringify(openRouterBody)
                 },
-                body: JSON.stringify(body)
-            },
-            model: 'gpt-6-luna',
-            provider: 'openai'
-        });
+                model: 'openai/gpt-6-luna',
+                provider: 'openrouter'
+            });
 
-        const data = await res.json() as {
-            output_text?: string;
-            output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
-            usage?: { input_tokens?: number; output_tokens?: number };
-        };
+            const data = await res.json() as {
+                choices?: Array<{ message?: { content?: string } }>;
+                usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number | string };
+            };
 
-        const tokensIn = data.usage?.input_tokens || 0;
-        const tokensOut = data.usage?.output_tokens || 0;
-        await logLLMCall({
-            provider: 'openai',
-            model: 'gpt-6-luna',
-            purpose: 'patient_chart_qa',
-            patient_id: id,
-            tokens_in: tokensIn,
-            tokens_out: tokensOut,
-            cost_usd: estimateLLMCost('gpt-6-luna', tokensIn, tokensOut) ?? 0,
-            latency_ms: 0,
-            success: true
-        });
+            const tokensIn = data.usage?.prompt_tokens || 0;
+            const tokensOut = data.usage?.completion_tokens || 0;
+            const costUsd = Number.isFinite(Number(data.usage?.cost))
+                ? Number(data.usage?.cost)
+                : (estimateLLMCost('gpt-6-luna', tokensIn, tokensOut) ?? 0);
+            await logLLMCall({
+                provider: 'openrouter',
+                model: 'openai/gpt-6-luna',
+                purpose: 'patient_chart_qa_openrouter',
+                patient_id: id,
+                tokens_in: tokensIn,
+                tokens_out: tokensOut,
+                cost_usd: costUsd,
+                latency_ms: 0,
+                success: true
+            });
 
-        const answer = data.output_text || data.output
-            ?.flatMap(item => item.content || [])
-            .find(item => item.type === 'output_text')?.text || 'No response generated.';
+            answer = data.choices?.[0]?.message?.content || 'No response generated.';
+        } else if (!answer && openAiError) {
+            throw openAiError;
+        }
 
         return NextResponse.json({ answer: answer.trim() });
     } catch (error: any) {

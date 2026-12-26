@@ -65,7 +65,7 @@ export function CreateDocumentDialog({
     const [includePatientHistory, setIncludePatientHistory] = useState(false);
     const [isComplex, setIsComplex] = useState(false);
     const [pronouns, setPronouns] = useState<'auto' | 'he_him' | 'she_her' | 'they_them'>('auto');
-    const [model, setModel] = useState<SmartNoteModel>('gemini-3-flash-preview');
+    const [model, setModel] = useState<SmartNoteModel>('gpt-6-luna');
 
     const handleGenerate = () => {
         if (!selectedEncounterId) {
@@ -120,7 +120,7 @@ export function CreateDocumentDialog({
         setIncludePatientHistory(false);
         setIsComplex(false);
         setPronouns('auto');
-        setModel('gemini-3-flash-preview');
+        setModel('gpt-6-luna');
     };
 
     // Date formatting helper
@@ -296,6 +296,7 @@ export function CreateDocumentDialog({
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent>
+                                            <SelectItem value="gpt-6-luna">GPT-6 Luna (Default)</SelectItem>
                                             <SelectItem value="gemini-3-flash-preview">Gemini 3 Flash (Preview)</SelectItem>
                                             <SelectItem value="gemini-2.5-flash">Gemini 2.5 Flash</SelectItem>
                                             <SelectItem value="gemini-3.1-flash-lite-preview">Gemini 3.1 Flash-Lite</SelectItem>

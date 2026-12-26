@@ -45,8 +45,24 @@ import {
     SlidersHorizontal,
     Stethoscope,
     MessageSquareText,
+    BookOpen,
+    ClipboardCheck,
 } from 'lucide-react';
-import { prepareSmartNoteGeneration, extractAndSaveTasks, SmartNoteOptions } from '@/app/actions';
+import {
+    prepareSmartNoteGeneration,
+    extractAndSaveTasks,
+    SmartNoteOptions,
+    fetchClinicianHandouts,
+    completeTask,
+    reopenTask,
+} from '@/app/actions';
+import { HandoutsDrawer } from '@/components/handouts-drawer';
+import {
+    ClinicianHandout,
+    DEFAULT_HANDOUTS,
+    detectSuggestedHandoutSlugs,
+} from '@/lib/handouts';
+import { SavedConsultPromise } from '@/lib/generation/promises';
 import { useAiJobQueue } from '@/components/ai-job-queue-provider';
 import { CONSULT_NOTE_MODEL, CONSULT_LETTER_MODEL } from '@/lib/model-config';
 import { toast } from 'sonner';
@@ -170,7 +186,64 @@ export function SmartNoteDialog({
     const [generatedDocs, setGeneratedDocs] = useState<{ note?: string; letter?: string; patientSummary?: string }>({});
     const [letterWarnings, setLetterWarnings] = useState<string[]>([]);
     const letterCopy = useLetterCopyWarning();
-    const [copiedDoc, setCopiedDoc] = useState<'note' | 'letter' | 'patientSummary' | null>(null);
+    const [copiedDoc, setCopiedDoc] = useState<string | null>(null);
+    const [handouts, setHandouts] = useState<ClinicianHandout[]>(DEFAULT_HANDOUTS);
+    const [handoutsDrawerOpen, setHandoutsDrawerOpen] = useState(false);
+    const [handoutsInitialSlug, setHandoutsInitialSlug] = useState<string | null>(null);
+    const [suggestedHandouts, setSuggestedHandouts] = useState<string[]>([]);
+    const [consultPromises, setConsultPromises] = useState<SavedConsultPromise[]>([]);
+    const [togglingPromiseIds, setTogglingPromiseIds] = useState<Set<string>>(new Set());
+
+    useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        fetchClinicianHandouts()
+            .then((loaded) => {
+                if (!cancelled && Array.isArray(loaded) && loaded.length > 0) {
+                    setHandouts(loaded);
+                }
+            })
+            .catch(() => {
+                // Keep DEFAULT_HANDOUTS fallback
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [open]);
+
+    const handleCopyHandout = async (handout: ClinicianHandout) => {
+        try {
+            const copyMode = await copyMarkdownAsRichHtml(handout.content_markdown);
+            const key = `handout:${handout.slug}`;
+            setCopiedDoc(key);
+            toast.success(`${handout.shortLabel} handout copied${copyMode === 'rich' ? ' with formatting' : ''}`);
+            setTimeout(() => setCopiedDoc(prev => (prev === key ? null : prev)), 2000);
+        } catch {
+            toast.error('Failed to copy handout');
+        }
+    };
+
+    const handleTogglePromise = async (promise: SavedConsultPromise) => {
+        const nextStatus: 'pending' | 'completed' = promise.status === 'completed' ? 'pending' : 'completed';
+        setTogglingPromiseIds(prev => new Set(prev).add(promise.id));
+        setConsultPromises(prev => prev.map(p => (p.id === promise.id ? { ...p, status: nextStatus } : p)));
+        try {
+            if (nextStatus === 'completed') {
+                await completeTask(promise.id);
+            } else {
+                await reopenTask(promise.id);
+            }
+        } catch (err: any) {
+            setConsultPromises(prev => prev.map(p => (p.id === promise.id ? { ...p, status: promise.status } : p)));
+            toast.error(`Could not update task: ${err?.message || 'Unknown error'}`);
+        } finally {
+            setTogglingPromiseIds(prev => {
+                const next = new Set(prev);
+                next.delete(promise.id);
+                return next;
+            });
+        }
+    };
 
     const letterRiskMatches = useMemo(
         () => scanLetterRiskPhrases(generatedDocs.letter),
@@ -363,6 +436,10 @@ export function SmartNoteDialog({
         setGeneratedDocs({});
         setLetterWarnings([]);
         setCopiedDoc(null);
+        setSuggestedHandouts([]);
+        setConsultPromises([]);
+        setTogglingPromiseIds(new Set());
+        setHandoutsInitialSlug(null);
         setRecordingDuration(0);
         setAudioSizeMB(0);
         setIsRecording(false);
@@ -403,6 +480,8 @@ export function SmartNoteDialog({
             tasks: extractTasksRequested ? 'generating' : 'idle'
         });
         setLetterWarnings([]);
+        setSuggestedHandouts([]);
+        setConsultPromises([]);
         setIsPreparing(true);
 
         startTransition(async () => {
@@ -511,6 +590,14 @@ export function SmartNoteDialog({
                                 if (isMountedRef.current) {
                                     setGeneratedDocs(prev => ({ ...prev, note: res.content }));
                                     setGenerationState(prev => ({ ...prev, note: 'success' }));
+                                    const detected =
+                                        res.suggestedHandouts && res.suggestedHandouts.length > 0
+                                            ? res.suggestedHandouts
+                                            : detectSuggestedHandoutSlugs(`${transcriptText}\n${res.content || ''}`);
+                                    setSuggestedHandouts(detected);
+                                    if (Array.isArray(res.savedPromises)) {
+                                        setConsultPromises(res.savedPromises);
+                                    }
                                 }
                             } else if (res.status === 'failed') {
                                 failedFlags.note = true;
@@ -919,6 +1006,45 @@ export function SmartNoteDialog({
                                 </button>
                             </div>
 
+                            {/* Patient Summary Quick Toggle */}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setGeneratePatientSummary(prev => !prev)}
+                                disabled={isPreparing || isGeneratingClinical || isTranscribing}
+                                className={`h-8 px-2.5 gap-1.5 text-xs transition-colors ${
+                                    generatePatientSummary
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-medium'
+                                        : 'bg-white text-slate-600 hover:text-slate-900'
+                                }`}
+                                title="Toggle Patient Summary email generation"
+                            >
+                                <UserCheck className={`h-3.5 w-3.5 ${generatePatientSummary ? 'text-emerald-600' : 'text-slate-400'}`} />
+                                <span>Summary</span>
+                            </Button>
+
+                            {/* Handouts Drawer Trigger */}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    setHandoutsInitialSlug(suggestedHandouts[0] || null);
+                                    setHandoutsDrawerOpen(true);
+                                }}
+                                className="h-8 px-2.5 gap-1.5 bg-white text-xs text-slate-700 hover:bg-slate-50"
+                                title="Open editable GI handouts library"
+                            >
+                                <BookOpen className="h-3.5 w-3.5 text-emerald-600" />
+                                <span>Handouts</span>
+                                {suggestedHandouts.length > 0 && (
+                                    <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-semibold">
+                                        {suggestedHandouts.length}
+                                    </span>
+                                )}
+                            </Button>
+
                             <Popover>
                                 <PopoverTrigger asChild>
                                     <Button
@@ -1185,7 +1311,7 @@ export function SmartNoteDialog({
 
                         {/* Generation Progress & Risk Warnings (fixed at bottom of left pane when active) */}
                         {hasGenerationActivity && (
-                            <div className={`flex-shrink-0 rounded-xl border p-3 space-y-2 ${
+                            <div className={`flex-shrink-0 rounded-xl border p-3 space-y-2.5 max-h-64 overflow-y-auto ${
                                 letterRiskMatches.length > 0
                                     ? 'border-red-300 bg-red-50/50'
                                     : letterWarnings.length > 0
@@ -1204,7 +1330,9 @@ export function SmartNoteDialog({
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                                     <StatusIndicator status={generationState.transcript} label="Saving transcript" />
-                                    <StatusIndicator status={generationState.tasks} label="Extracting tasks" />
+                                    {extractTasksRequested && (
+                                        <StatusIndicator status={generationState.tasks} label="Extracting tasks" />
+                                    )}
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -1271,6 +1399,95 @@ export function SmartNoteDialog({
                                         </div>
                                     )}
                                 </div>
+
+                                {/* Suggested GI Handouts (Separate 1-click rich-HTML Copy buttons) */}
+                                {(suggestedHandouts.length > 0 || generationState.note === 'success') && (
+                                    <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-2 space-y-1.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
+                                                <BookOpen className="h-3 w-3 text-emerald-600" />
+                                                {suggestedHandouts.length > 0 ? 'Suggested Handouts (separate copy)' : 'GI Handouts'}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setHandoutsInitialSlug(suggestedHandouts[0] || null);
+                                                    setHandoutsDrawerOpen(true);
+                                                }}
+                                                className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 underline underline-offset-2"
+                                            >
+                                                All / Edit
+                                            </button>
+                                        </div>
+                                        {suggestedHandouts.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {suggestedHandouts.map((slug) => {
+                                                    const handout = handouts.find((h) => h.slug === slug);
+                                                    if (!handout) return null;
+                                                    const isCopied = copiedDoc === `handout:${handout.slug}`;
+                                                    return (
+                                                        <Button
+                                                            key={handout.slug}
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-6 px-2 text-[11px] gap-1 bg-white border-emerald-200 text-emerald-900 hover:bg-emerald-100"
+                                                            onClick={() => handleCopyHandout(handout)}
+                                                        >
+                                                            {isCopied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3 text-emerald-600" />}
+                                                            {isCopied ? 'Copied' : `Copy: ${handout.shortLabel}`}
+                                                        </Button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Post-Call Promises Checklist (auto-extracted with Consult Note; unticked stay in Tasks) */}
+                                {consultPromises.length > 0 && (() => {
+                                    const remainingCount = consultPromises.filter((p) => p.status !== 'completed').length;
+                                    return (
+                                        <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-2 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-[11px] font-semibold text-indigo-900 flex items-center gap-1.5">
+                                                    <ClipboardCheck className="h-3.5 w-3.5 text-indigo-600" />
+                                                    Post-Call Promises
+                                                    <span className="text-[10px] font-normal text-indigo-700/80">(unticked saved to Tasks)</span>
+                                                </span>
+                                                <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                                                    remainingCount === 0
+                                                        ? 'bg-emerald-100 text-emerald-700'
+                                                        : 'bg-indigo-100 text-indigo-800'
+                                                }`}>
+                                                    {remainingCount === 0 ? 'All done' : `${remainingCount} left`}
+                                                </span>
+                                            </div>
+                                            <ul className="space-y-1">
+                                                {consultPromises.map((promise) => {
+                                                    const checked = promise.status === 'completed';
+                                                    const busy = togglingPromiseIds.has(promise.id);
+                                                    return (
+                                                        <li key={promise.id}>
+                                                            <label className={`flex items-start gap-2 text-xs rounded px-1.5 py-1 cursor-pointer transition-colors ${
+                                                                checked ? 'text-slate-400 line-through' : 'text-slate-800 hover:bg-white/70'
+                                                            }`}>
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={checked}
+                                                                    disabled={busy}
+                                                                    onChange={() => handleTogglePromise(promise)}
+                                                                    className="mt-0.5 accent-indigo-600 rounded"
+                                                                />
+                                                                <span className="leading-snug flex-1">{promise.task_description}</span>
+                                                            </label>
+                                                        </li>
+                                                    );
+                                                })}
+                                            </ul>
+                                        </div>
+                                    );
+                                })()}
 
                                 {(letterRiskMatches.length > 0 || letterWarnings.length > 0) && (
                                     <div className="rounded-lg border border-red-200 bg-white p-2.5 text-xs space-y-1 max-h-28 overflow-y-auto">
@@ -1389,6 +1606,14 @@ export function SmartNoteDialog({
                     </DialogFooter>
                 )}
                 <LetterCopyWarning {...letterCopy} currentText={generatedDocs.letter ?? ''} />
+                <HandoutsDrawer
+                    open={handoutsDrawerOpen}
+                    onOpenChange={setHandoutsDrawerOpen}
+                    suggestedSlugs={suggestedHandouts}
+                    initialSlug={handoutsInitialSlug}
+                    handoutsOverride={handouts}
+                    onHandoutsUpdated={setHandouts}
+                />
             </DialogContent>
         </Dialog>
     );

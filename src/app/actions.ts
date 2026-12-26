@@ -502,6 +502,49 @@ export async function completeTask(taskId: string) {
 }
 
 /**
+ * Reopen a completed task (set back to pending)
+ */
+export async function reopenTask(taskId: string) {
+    const { error } = await supabase
+        .from('patient_task')
+        .update({
+            status: 'pending',
+            completed_at: null
+        })
+        .eq('id', taskId);
+
+    if (error) throw new Error(error.message);
+    invalidatePatientCache();
+    revalidatePath('/patient/[id]');
+    revalidatePath('/');
+}
+
+/**
+ * Editable GI clinician handouts actions
+ */
+export async function fetchClinicianHandouts() {
+    const { getClinicianHandouts } = await import('@/lib/handouts-store');
+    return getClinicianHandouts();
+}
+
+export async function saveClinicianHandoutAction(input: {
+    slug: string;
+    title: string;
+    shortLabel: string;
+    category: 'neuromodulator' | 'treatment';
+    content_markdown: string;
+    sort_order?: number;
+}) {
+    const { saveClinicianHandout } = await import('@/lib/handouts-store');
+    return saveClinicianHandout(input);
+}
+
+export async function resetClinicianHandoutAction(slug: string) {
+    const { resetClinicianHandout } = await import('@/lib/handouts-store');
+    return resetClinicianHandout(slug);
+}
+
+/**
  * Snooze a task for N days
  */
 export async function snoozeTask(taskId: string, days: number) {
@@ -754,7 +797,7 @@ export async function prepareSmartNoteGeneration(options: SmartNoteOptions): Pro
         throw new GenerationException('INVALID_INPUT', `Invalid noteType: ${options.noteType}`);
     }
 
-    const allowedModels = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.0-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+    const allowedModels = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.0-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gpt-5.6-luna', 'gpt-6-luna'];
     if (!allowedModels.includes(options.model)) {
         throw new GenerationException('INVALID_INPUT', `Invalid model: ${options.model}`);
     }

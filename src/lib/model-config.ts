@@ -10,6 +10,6 @@ export type SmartNoteModel =
     | 'gpt-5.6-luna'
     | 'gpt-6-luna';
 
-export const CONSULT_NOTE_MODEL: SmartNoteModel = 'gemini-3.5-flash-lite';
+export const CONSULT_NOTE_MODEL: SmartNoteModel = 'gpt-6-luna';
 export const CONSULT_LETTER_MODEL: SmartNoteModel = 'gpt-6-luna';
-export const PATIENT_SUMMARY_MODEL: SmartNoteModel = 'gemini-3.5-flash-lite';
+export const PATIENT_SUMMARY_MODEL: SmartNoteModel = 'gpt-6-luna';

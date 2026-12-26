@@ -12,6 +12,7 @@ import { PatientMobileActions } from '@/components/patient-mobile-actions';
 import { GlobalSearch } from '@/components/global-search';
 import { AddPatientDialog } from '@/components/add-patient-dialog';
 import { CreateDocumentDialog } from '@/components/create-document-dialog';
+import { HandoutsDrawer } from '@/components/handouts-drawer';
 import { PatientContentView } from '@/components/patient-content-view';
 import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { GenieArchiveDrawer } from '@/components/genie-archive-drawer';
@@ -64,6 +65,7 @@ export default async function PatientPage({ params }: { params: Promise<{ id: st
                     />
                     <AddNoteDialog patientId={patient.id} />
                     <CreateDocumentDialog patientId={patient.id} patientName={patient.display_name} encounters={encounterOptions} />
+                    <HandoutsDrawer />
                     <details className="relative">
                         <summary className="cursor-pointer rounded-md border px-3 py-2 text-sm font-medium hover:bg-slate-50">More</summary>
                         <div className="absolute right-0 top-full mt-2 z-30 flex min-w-56 flex-col items-stretch gap-2 rounded-lg border bg-white p-3 shadow-lg">
