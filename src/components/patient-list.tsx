@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { PatientRowActions } from '@/components/patient-row-actions';
-import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle } from 'lucide-react';
+import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, CalendarDays, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle, UserPlus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { useDebounce } from 'use-debounce';
 import ReactMarkdown from 'react-markdown';
@@ -28,6 +28,14 @@ import { TodayListDialog } from '@/components/today-list-dialog';
 import { ReferralIntakeDialog } from '@/components/referral-intake-dialog';
 import { AiConsentBadge } from '@/components/ai-consent-badge';
 import { AudioDraftRecoveryBanner } from '@/components/audio-draft-recovery-banner';
+import { GenieCalendarView, LinkPatientPopover } from '@/components/genie-calendar-view';
+import {
+    createAndLinkGeniePatientAction,
+    getGenieAppointments,
+    linkGenieAppointmentToPatientAction,
+    type GenieAppointment,
+} from '@/app/actions/genie-schedule';
+import { formatTimeHHMM } from '@/lib/genie/quickreport-parser';
 
 interface Patient {
     id: string;
@@ -262,13 +270,17 @@ interface PatientListProps {
     allPatients?: Patient[];
     initialTodayPatientIds?: string[];
     initialTodayUpdatedAt?: string | null;
+    initialGenieAppointments?: GenieAppointment[];
+    genieTableMissing?: boolean;
 }
 
 export function PatientList({
     initialPatients,
     allPatients = [],
     initialTodayPatientIds = [],
-    initialTodayUpdatedAt = null
+    initialTodayUpdatedAt = null,
+    initialGenieAppointments = [],
+    genieTableMissing = false
 }: PatientListProps) {
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -287,6 +299,53 @@ export function PatientList({
     // Initial server roster validation
     const hasValidInitialRoster = initialTodayPatientIds.length > 0 && initialTodayUpdatedAt && !isRosterExpired(initialTodayUpdatedAt);
 
+    // Genie Schedule & Calendar State
+    const [genieAppointments, setGenieAppointments] = useState<GenieAppointment[]>(initialGenieAppointments);
+    const [isGenieTableMissing, setIsGenieTableMissing] = useState(genieTableMissing);
+    const [busyGenieApptId, setBusyGenieApptId] = useState<string | null>(null);
+    const [createdPatients, setCreatedPatients] = useState<Patient[]>([]);
+    const genieAutoPopulatedRef = useRef(false);
+
+    useEffect(() => {
+        setGenieAppointments(initialGenieAppointments);
+    }, [initialGenieAppointments]);
+
+    useEffect(() => {
+        setIsGenieTableMissing(genieTableMissing);
+    }, [genieTableMissing]);
+
+    const todayMelbourneDate = getMelbourneDate();
+    const todayGenieAppointments = useMemo(() => (
+        genieAppointments
+            .filter(a => a.appointment_date === todayMelbourneDate && a.status === 'active' && !a.is_non_patient_block)
+            .sort((a, b) => a.start_time.localeCompare(b.start_time))
+    ), [genieAppointments, todayMelbourneDate]);
+
+    const todayGenieTimeByPatientId = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const a of todayGenieAppointments) {
+            if (a.canonical_patient_id && !map.has(a.canonical_patient_id)) {
+                map.set(a.canonical_patient_id, formatTimeHHMM(a.start_time));
+            }
+        }
+        return map;
+    }, [todayGenieAppointments]);
+
+    const todayUnmatchedGenie = useMemo(
+        () => todayGenieAppointments.filter(a => !a.canonical_patient_id),
+        [todayGenieAppointments]
+    );
+
+    const upcomingClinicDaysCount = useMemo(() => {
+        const dates = new Set<string>();
+        for (const a of genieAppointments) {
+            if (a.status === 'active' && !a.is_non_patient_block && a.appointment_date >= todayMelbourneDate) {
+                dates.add(a.appointment_date);
+            }
+        }
+        return dates.size;
+    }, [genieAppointments, todayMelbourneDate]);
+
     // Today's List State (with rolling 18-hour expiration)
     const [todayPatientIds, setTodayPatientIds] = useState<string[]>(
         hasValidInitialRoster ? initialTodayPatientIds : []
@@ -295,7 +354,7 @@ export function PatientList({
         hasValidInitialRoster ? initialTodayUpdatedAt : null
     );
     const [timeRemainingText, setTimeRemainingText] = useState<string>('');
-    const [viewMode, setViewMode] = useState<'today' | 'all'>(
+    const [viewMode, setViewMode] = useState<'today' | 'calendar' | 'all'>(
         hasValidInitialRoster ? 'today' : 'all'
     );
     const [isTodayDialogOpen, setIsTodayDialogOpen] = useState(false);
@@ -379,6 +438,31 @@ export function PatientList({
             }
         } catch (e) {
             console.error('Failed to load today patient data from localStorage', e);
+        }
+
+        // If neither SSR nor localStorage has a valid active roster, auto-prepopulate from today's matched Genie appointments once
+        if (!hasValidInitialRoster && localIds.length === 0 && !genieAutoPopulatedRef.current) {
+            const matchedTodayIds = Array.from(
+                new Set(
+                    todayGenieAppointments
+                        .map(a => a.canonical_patient_id)
+                        .filter((id): id is string => Boolean(id))
+                )
+            );
+            if (matchedTodayIds.length > 0) {
+                genieAutoPopulatedRef.current = true;
+                const now = new Date().toISOString();
+                setTodayPatientIds(matchedTodayIds);
+                setTodayListUpdatedAt(now);
+                setViewMode('today');
+                try {
+                    localStorage.setItem('pct_today_patient_ids', JSON.stringify(matchedTodayIds));
+                    localStorage.setItem('pct_today_updated_at', now);
+                } catch (e) {
+                    console.error(e);
+                }
+                saveTodayRoster(matchedTodayIds).catch(() => {});
+            }
         }
 
         // Cross-device sync function (throttled; skips initial mount duplicate since SSR already fetched roster)
@@ -667,6 +751,82 @@ export function PatientList({
         toast.info("Removed from today's list");
     };
 
+    const addPatientIdToTodaySilent = useCallback((id: string) => {
+        setTodayPatientIds(prev => {
+            if (prev.includes(id)) return prev;
+            const updated = [...prev, id];
+            const now = new Date().toISOString();
+            setTodayListUpdatedAt(now);
+            try {
+                localStorage.setItem('pct_today_patient_ids', JSON.stringify(updated));
+                localStorage.setItem('pct_today_updated_at', now);
+            } catch (e) {
+                console.error(e);
+            }
+            saveTodayRoster(updated).catch(() => {});
+            return updated;
+        });
+    }, []);
+
+    const handleRefreshGenieAppointments = useCallback(async () => {
+        const d = new Date(`${getMelbourneDate()}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() - 7);
+        const startDate = d.toISOString().slice(0, 10);
+        const res = await getGenieAppointments({ startDate, includeCancelled: true });
+        setGenieAppointments(res.appointments);
+        setIsGenieTableMissing(res.tableMissing);
+    }, []);
+
+    const handleCreateAndLinkGeniePatient = useCallback(async (appointment: GenieAppointment, addToToday = false) => {
+        setBusyGenieApptId(appointment.id);
+        try {
+            const res = await createAndLinkGeniePatientAction(appointment.id);
+            if (!res.success || !res.patient) {
+                toast.error(res.error || 'Failed to create patient');
+                return;
+            }
+            const newPatient = res.patient;
+            setCreatedPatients(prev => prev.some(p => p.id === newPatient.id) ? prev : [...prev, newPatient]);
+            await handleRefreshGenieAppointments();
+            if (addToToday) {
+                addPatientIdToTodaySilent(newPatient.id);
+            }
+            toast.success(
+                `Created & linked ${newPatient.display_name}` +
+                (res.linkedCount && res.linkedCount > 1 ? ` (${res.linkedCount} appointments)` : '') +
+                (addToToday ? " and added to Today's List" : '')
+            );
+            router.refresh();
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to create patient');
+        } finally {
+            setBusyGenieApptId(null);
+        }
+    }, [addPatientIdToTodaySilent, handleRefreshGenieAppointments, router]);
+
+    const handleLinkGenieExistingPatient = useCallback(async (appointment: GenieAppointment, patientId: string, addToToday = false) => {
+        setBusyGenieApptId(appointment.id);
+        try {
+            const res = await linkGenieAppointmentToPatientAction(appointment.id, patientId);
+            if (!res.success) {
+                toast.error(res.error || 'Failed to link patient');
+                return;
+            }
+            setGenieAppointments(prev =>
+                prev.map(a => a.id === appointment.id ? { ...a, canonical_patient_id: patientId } : a)
+            );
+            if (addToToday) {
+                addPatientIdToTodaySilent(patientId);
+            }
+            toast.success(addToToday ? "Linked & added to Today's List" : 'Linked to existing patient');
+            router.refresh();
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to link patient');
+        } finally {
+            setBusyGenieApptId(null);
+        }
+    }, [addPatientIdToTodaySilent, router]);
+
     const handleAddToTodayList = (id: string, e: React.MouseEvent) => {
         e.stopPropagation();
         e.preventDefault();
@@ -817,12 +977,19 @@ export function PatientList({
     }, [viewMode, isTodayDialogOpen, isReferralIntakeOpen, activeRecordPatient, activeMobileConsultPatient, activeQuickNotePatient]);
 
     // Directory lookup to resolve patients on today's list even when initialPatients is filtered
-    const patientLookup = useMemo(() => {
+    const allKnownPatients = useMemo(() => {
         const map = new Map<string, Patient>();
+        createdPatients.forEach(p => map.set(p.id, p));
         allPatients.forEach(p => map.set(p.id, p));
         initialPatients.forEach(p => map.set(p.id, p));
+        return Array.from(map.values());
+    }, [createdPatients, allPatients, initialPatients]);
+
+    const patientLookup = useMemo(() => {
+        const map = new Map<string, Patient>();
+        allKnownPatients.forEach(p => map.set(p.id, p));
         return map;
-    }, [allPatients, initialPatients]);
+    }, [allKnownPatients]);
 
     // Filter and order patients for display — 100% client-side (0ms, no DB reload)
     const todayPatients = useMemo(() => (
@@ -996,6 +1163,24 @@ export function PatientList({
 
                     <button
                         type="button"
+                        onClick={() => setViewMode('calendar')}
+                        className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                            viewMode === 'calendar'
+                                ? 'bg-white text-emerald-700 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                    >
+                        <CalendarDays className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                        <span>Calendar</span>
+                        {upcomingClinicDaysCount > 0 && (
+                            <span className="bg-emerald-100 text-emerald-700 text-[10px] font-bold px-1.5 py-0.2 rounded-full">
+                                {upcomingClinicDaysCount}d
+                            </span>
+                        )}
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={() => setViewMode('all')}
                         className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                             viewMode === 'all'
@@ -1122,8 +1307,90 @@ export function PatientList({
                 </div>
             )}
 
-            {/* --- EMPTY STATE FOR TODAY'S LIST --- */}
-            {viewMode === 'today' && todayPatientIds.length === 0 ? (
+            {/* --- UNMATCHED TODAY GENIE APPOINTMENTS BANNER --- */}
+            {viewMode === 'today' && todayUnmatchedGenie.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                            <span>
+                                {todayUnmatchedGenie.length} unmatched Genie appointment{todayUnmatchedGenie.length !== 1 ? 's' : ''} today
+                            </span>
+                        </div>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setViewMode('calendar')}
+                            className="h-6 px-2 text-[11px] text-amber-800 hover:bg-amber-100"
+                        >
+                            View Calendar
+                        </Button>
+                    </div>
+                    <div className="space-y-1.5">
+                        {todayUnmatchedGenie.map((appt) => {
+                            const labelName = [appt.first_name, appt.surname].filter(Boolean).join(' ').trim() || appt.raw_name;
+                            const isBusy = busyGenieApptId === appt.id;
+                            return (
+                                <div
+                                    key={appt.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 bg-white/80 border border-amber-200/70 rounded-lg px-2.5 py-1.5 text-xs"
+                                >
+                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                        <span className="font-mono text-[11px] font-semibold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                                            {formatTimeHHMM(appt.start_time)}
+                                        </span>
+                                        <span className="font-semibold text-slate-900 truncate">{labelName}</span>
+                                        {appt.dob && <span className="text-[11px] text-slate-500">DOB: {appt.dob}</span>}
+                                        {appt.referring_doctor && <span className="text-[11px] text-slate-500 hidden sm:inline">Ref: {appt.referring_doctor}</span>}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            disabled={isBusy}
+                                            onClick={() => void handleCreateAndLinkGeniePatient(appt, true)}
+                                            className="h-7 px-2.5 gap-1 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white"
+                                        >
+                                            {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserPlus className="h-3 w-3" />}
+                                            <span>Create &amp; Add</span>
+                                        </Button>
+                                        <LinkPatientPopover
+                                            appointment={appt}
+                                            patients={allKnownPatients}
+                                            disabled={isBusy}
+                                            label="Link"
+                                            onSelect={(pid) => void handleLinkGenieExistingPatient(appt, pid, true)}
+                                        />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {/* --- CALENDAR VIEW --- */}
+            {viewMode === 'calendar' ? (
+                <GenieCalendarView
+                    appointments={genieAppointments}
+                    tableMissing={isGenieTableMissing}
+                    patients={allKnownPatients}
+                    todayPatientIds={todayPatientIds}
+                    onAddToTodayList={(pid) => {
+                        if (todayPatientIds.includes(pid)) {
+                            toast.info("Patient is already on today's list");
+                            return;
+                        }
+                        addPatientIdToTodaySilent(pid);
+                        toast.success("Added to today's list");
+                    }}
+                    onCreateAndLink={handleCreateAndLinkGeniePatient}
+                    onLinkExisting={handleLinkGenieExistingPatient}
+                    onRefreshAppointments={handleRefreshGenieAppointments}
+                    busyAppointmentId={busyGenieApptId}
+                />
+            ) : viewMode === 'today' && todayPatientIds.length === 0 ? (
                 <div className="py-16 px-6 text-center border-2 border-dashed border-indigo-200/80 rounded-2xl bg-indigo-50/30 space-y-4">
                     <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center mx-auto shadow-xs">
                         <ClipboardList className="h-6 w-6" />
@@ -1301,7 +1568,15 @@ export function PatientList({
                                                     <td className="py-3 px-4 font-medium text-slate-900 group-hover:text-primary">
                                                         <div className="flex items-center justify-between gap-4 w-full">
                                                             <Link href={`/patient/${patient.id}`} className="hover:underline flex flex-col justify-center min-w-0">
-                                                                <span className="font-semibold">{patient.display_name}</span>
+                                                                <span className="font-semibold flex items-center gap-2 flex-wrap">
+                                                                    {viewMode === 'today' && todayGenieTimeByPatientId.has(patient.id) && (
+                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] font-semibold">
+                                                                            <Clock className="h-2.5 w-2.5" />
+                                                                            {todayGenieTimeByPatientId.get(patient.id)}
+                                                                        </span>
+                                                                    )}
+                                                                    <span>{patient.display_name}</span>
+                                                                </span>
                                                                 {patient.referring_doctor && (
                                                                     <span className="text-[10px] text-muted-foreground font-normal">
                                                                         Ref: {patient.referring_doctor}
@@ -1526,8 +1801,13 @@ export function PatientList({
                                                 />
                                                 <div className="flex-1 min-w-0">
                                                     <Link href={`/patient/${patient.id}`} className="block min-w-0">
-                                                        <h3 className="font-semibold text-slate-900 truncate">
-                                                            {patient.display_name}
+                                                        <h3 className="font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                                                            {viewMode === 'today' && todayGenieTimeByPatientId.has(patient.id) && (
+                                                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] font-semibold shrink-0">
+                                                                    {todayGenieTimeByPatientId.get(patient.id)}
+                                                                </span>
+                                                            )}
+                                                            <span className="truncate">{patient.display_name}</span>
                                                         </h3>
                                                         {patient.referring_doctor && (
                                                             <p className="text-xs text-muted-foreground truncate">

@@ -12,14 +12,24 @@ import { EndoscopyListDialog } from '@/components/endoscopy-list-dialog';
 import { MobileHeaderActions } from '@/components/mobile-header-actions';
 import { LocalModeAction } from '@/components/local-mode-ui';
 import { getTodayRoster } from '@/app/actions';
+import { getGenieAppointments } from '@/app/actions/genie-schedule';
+import { getMelbourneDate } from '@/lib/date-time';
 
 export const dynamic = 'force-dynamic';
 
+function getDaysAgoDate(baseDateStr: string, days: number): string {
+  const d = new Date(`${baseDateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
 export default async function Dashboard() {
-  const [allDirectoryPatients, totalRecords, initialRoster] = await Promise.all([
+  const sevenDaysAgoMelbourne = getDaysAgoDate(getMelbourneDate(), 7);
+  const [allDirectoryPatients, totalRecords, initialRoster, genieResult] = await Promise.all([
     getAllPatientDirectory(),
     getRecordCountEstimate(),
     getTodayRoster(),
+    getGenieAppointments({ startDate: sevenDaysAgoMelbourne, includeCancelled: true }),
   ]);
 
   return (
@@ -73,6 +83,8 @@ export default async function Dashboard() {
         initialPatients={allDirectoryPatients}
         initialTodayPatientIds={initialRoster?.patientIds || []}
         initialTodayUpdatedAt={initialRoster?.updatedAt || null}
+        initialGenieAppointments={genieResult.appointments}
+        genieTableMissing={genieResult.tableMissing}
       />
     </div>
   );
