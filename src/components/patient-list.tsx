@@ -36,6 +36,8 @@ import {
     type GenieAppointment,
 } from '@/app/actions/genie-schedule';
 import { formatTimeHHMM } from '@/lib/genie/quickreport-parser';
+import { HealthlinkEdiButton } from '@/components/healthlink-edi-button';
+import type { HealthlinkEntry } from '@/lib/healthlink-shared';
 
 interface Patient {
     id: string;
@@ -305,6 +307,51 @@ export function PatientList({
     const [busyGenieApptId, setBusyGenieApptId] = useState<string | null>(null);
     const [createdPatients, setCreatedPatients] = useState<Patient[]>([]);
     const genieAutoPopulatedRef = useRef(false);
+    const [healthlinkDirectory, setHealthlinkDirectory] = useState<Record<string, HealthlinkEntry>>({});
+
+    useEffect(() => {
+        let cancelled = false;
+        fetch('/api/healthlink')
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (!cancelled && data?.entriesByKey) {
+                    setHealthlinkDirectory(data.entriesByKey);
+                }
+            })
+            .catch(() => {
+                // HealthLink directory is optional
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const handleSelectHealthlinkEdi = useCallback(
+        async (key: string, edi: string, matchedInfo: string) => {
+            const res = await fetch('/api/healthlink/select', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key, edi, matchedInfo }),
+            });
+            if (!res.ok) {
+                throw new Error('Failed to save HealthLink selection');
+            }
+            setHealthlinkDirectory((prev) => ({
+                ...prev,
+                [key]: {
+                    ...(prev[key] || { key, candidates: [] }),
+                    key,
+                    status: 'cached',
+                    edi,
+                    matchedInfo,
+                    matchType: 'manual',
+                    hitCount: 1,
+                    candidates: [],
+                },
+            }));
+        },
+        []
+    );
 
     useEffect(() => {
         setGenieAppointments(initialGenieAppointments);
@@ -326,6 +373,17 @@ export function PatientList({
         for (const a of todayGenieAppointments) {
             if (a.canonical_patient_id && !map.has(a.canonical_patient_id)) {
                 map.set(a.canonical_patient_id, formatTimeHHMM(a.start_time));
+            }
+        }
+        return map;
+    }, [todayGenieAppointments]);
+
+    const todayGenieDoctorByPatientId = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const a of todayGenieAppointments) {
+            const doc = (a.referring_doctor || a.usual_gp || '').trim();
+            if (a.canonical_patient_id && doc && !map.has(a.canonical_patient_id)) {
+                map.set(a.canonical_patient_id, doc);
             }
         }
         return map;
@@ -1624,6 +1682,13 @@ export function PatientList({
                                                                         todayDate={todayMelbourne}
                                                                     />
                                                                 )}
+                                                                {(patient.referring_doctor || todayGenieDoctorByPatientId.get(patient.id)) && (
+                                                                    <HealthlinkEdiButton
+                                                                        doctorName={patient.referring_doctor || todayGenieDoctorByPatientId.get(patient.id) || ''}
+                                                                        directory={healthlinkDirectory}
+                                                                        onSelectEdi={handleSelectHealthlinkEdi}
+                                                                    />
+                                                                )}
                                                             </div>
                                                         ) : patient.encounter_count > 0 && (
                                                             <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
@@ -1909,26 +1974,37 @@ export function PatientList({
                                                     <span className="truncate">Dictate Note</span>
                                                 </Button>
                                             </div>
-                                            {patient.encounter_count > 0 && (
+                                            {(patient.encounter_count > 0 || (viewMode === 'today' && (patient.referring_doctor || todayGenieDoctorByPatientId.get(patient.id)))) && (
                                                 <div className="flex flex-wrap items-center gap-1.5">
-                                                    <QuickCopyButton
-                                                        patientId={patient.id}
-                                                        type="INTERNAL_NOTE"
-                                                        label="Note"
-                                                        cachedContent={cached?.internalNote}
-                                                    />
-                                                    <QuickCopyButton
-                                                        patientId={patient.id}
-                                                        type="REFERRER_LETTER"
-                                                        label="Letter"
-                                                        cachedContent={cached?.referrerLetter}
-                                                    />
-                                                    {cached?.patientSummary && (
-                                                        <QuickCopyButton
-                                                            patientId={patient.id}
-                                                            type="PATIENT_SUMMARY"
-                                                            label="Summary"
-                                                            cachedContent={cached?.patientSummary}
+                                                    {patient.encounter_count > 0 && (
+                                                        <>
+                                                            <QuickCopyButton
+                                                                patientId={patient.id}
+                                                                type="INTERNAL_NOTE"
+                                                                label="Note"
+                                                                cachedContent={cached?.internalNote}
+                                                            />
+                                                            <QuickCopyButton
+                                                                patientId={patient.id}
+                                                                type="REFERRER_LETTER"
+                                                                label="Letter"
+                                                                cachedContent={cached?.referrerLetter}
+                                                            />
+                                                            {cached?.patientSummary && (
+                                                                <QuickCopyButton
+                                                                    patientId={patient.id}
+                                                                    type="PATIENT_SUMMARY"
+                                                                    label="Summary"
+                                                                    cachedContent={cached?.patientSummary}
+                                                                />
+                                                            )}
+                                                        </>
+                                                    )}
+                                                    {viewMode === 'today' && (patient.referring_doctor || todayGenieDoctorByPatientId.get(patient.id)) && (
+                                                        <HealthlinkEdiButton
+                                                            doctorName={patient.referring_doctor || todayGenieDoctorByPatientId.get(patient.id) || ''}
+                                                            directory={healthlinkDirectory}
+                                                            onSelectEdi={handleSelectHealthlinkEdi}
                                                         />
                                                     )}
                                                 </div>

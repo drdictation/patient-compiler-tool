@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getAllPatientDirectory, getRecordCountEstimate } from '@/lib/data';
 import { SyncButton } from '@/components/sync-button';
 import { Button } from '@/components/ui/button';
-import { Users, Search, Inbox } from 'lucide-react';
+import { Users, Search, Inbox, ExternalLink } from 'lucide-react';
 import { PatientList } from '@/components/patient-list';
 import { AddPatientDialog } from '@/components/add-patient-dialog';
 import { LLMCostDisplay } from '@/components/llm-cost-display';
@@ -60,6 +60,12 @@ export default async function Dashboard() {
             <LLMCostDisplay />
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" asChild title="Open HealthLink EDI Report">
+              <a href="/api/healthlink/report" target="_blank" rel="noopener noreferrer" className="gap-1.5">
+                <ExternalLink className="h-3.5 w-3.5" />
+                HealthLink
+              </a>
+            </Button>
             <EndoscopyListDialog patients={allDirectoryPatients} />
             <AddPatientDialog />
             <GlobalSearch />
