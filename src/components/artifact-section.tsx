@@ -6,11 +6,12 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/ui/card';
-import { Plus, Save, FileText, Mail, History, Copy, ScrollText, AlertTriangle, Edit3 } from 'lucide-react';
+import { Plus, Save, FileText, Mail, History, Copy, ScrollText, AlertTriangle, Edit3, Send, Check } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
 import { scanLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
+import { useIsLocalMode } from '@/components/local-mode-ui';
 
 interface Version {
     version_number: number;
@@ -30,6 +31,9 @@ interface ArtifactSectionProps {
     type: 'RAW_TRANSCRIPT' | 'INTERNAL_NOTE' | 'REFERRER_LETTER' | 'REFERRAL_LETTER' | 'PATIENT_SUMMARY';
     initialArtifact?: Artifact;
     readOnly?: boolean;
+    patientId?: string;
+    patientName?: string;
+    encounterDate?: string;
 }
 
 function escapeRegExp(str: string): string {
@@ -70,11 +74,22 @@ function highlightChildren(children: React.ReactNode, regex: RegExp | null): Rea
     });
 }
 
-export function ArtifactSection({ encounterId, type, initialArtifact, readOnly = false }: ArtifactSectionProps) {
+export function ArtifactSection({
+    encounterId,
+    type,
+    initialArtifact,
+    readOnly = false,
+    patientId,
+    patientName,
+    encounterDate,
+}: ArtifactSectionProps) {
+    const isLocal = useIsLocalMode();
     const [isEditing, setIsEditing] = useState(false);
     const [content, setContent] = useState(initialArtifact?.versions.find(v => v.version_number === initialArtifact.current_version)?.content || '');
     const letterCopy = useLetterCopyWarning();
     const [loading, setLoading] = useState(false);
+    const [queueing, setQueueing] = useState(false);
+    const [queuedOk, setQueuedOk] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
     const [historyVersions, setHistoryVersions] = useState<Version[] | null>(
         initialArtifact && initialArtifact.versions.length >= initialArtifact.current_version
@@ -218,6 +233,42 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
         }
     };
 
+    const handleQueueForGenie = async () => {
+        if (!currentVersionContent || !patientName) return;
+        setQueueing(true);
+        try {
+            const res = await fetch('/api/genie-outbox', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    patientId: patientId || '',
+                    patientName,
+                    encounterId,
+                    encounterDate: encounterDate || null,
+                    artifactType: type,
+                    markdown: currentVersionContent,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data?.error || 'Failed to queue letter');
+            }
+            setQueuedOk(true);
+            setTimeout(() => setQueuedOk(false), 3000);
+            const edi = data?.item?.gpEdi;
+            const gp = data?.item?.referringDoctor;
+            if (edi) {
+                toast.success(`Queued for Genie (${gp ? `${gp} · ` : ''}EDI: ${edi})`);
+            } else {
+                toast.warning(`Queued for Genie — no cached HealthLink EDI${gp ? ` for ${gp}` : ''}`);
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to queue letter for Genie');
+        } finally {
+            setQueueing(false);
+        }
+    };
+
     const isFlagged = riskMatches.length > 0;
 
     // READ MODE
@@ -239,7 +290,24 @@ export function ArtifactSection({ encounterId, type, initialArtifact, readOnly =
                             </Badge>
                         )}
                     </CardTitle>
-                    <div className="flex gap-1">
+                    <div className="flex gap-1 items-center">
+                        {isLocal && isLetterType && currentVersionContent && patientName && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={queueing}
+                                className="h-7 text-xs gap-1 px-2 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 hover:text-emerald-900"
+                                onClick={() => {
+                                    letterCopy.request(currentVersionContent, () => {
+                                        void handleQueueForGenie();
+                                    });
+                                }}
+                                title="Queue letter for Genie floating bar on ASHM-TS-01"
+                            >
+                                {queuedOk ? <Check className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
+                                {queueing ? 'Queueing...' : queuedOk ? 'Queued' : 'Queue for Genie'}
+                            </Button>
+                        )}
                         <Button
                             variant="ghost"
                             size="sm"

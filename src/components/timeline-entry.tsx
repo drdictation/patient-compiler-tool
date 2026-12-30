@@ -542,6 +542,9 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                             encounterId={encounter.id}
                             type="REFERRER_LETTER"
                             initialArtifact={encounter.artifacts.find(a => a.artifact_type === 'REFERRER_LETTER')}
+                            patientId={patientId}
+                            patientName={patientName}
+                            encounterDate={encounter.encounter_date}
                         />
                     </div>
 
@@ -613,6 +616,9 @@ export function TimelineEntry({ encounter, isLast, isLatest, patientId, patientN
                             encounterId={encounter.id}
                             type="REFERRAL_LETTER"
                             initialArtifact={encounter.artifacts.find(a => a.artifact_type === 'REFERRAL_LETTER')}
+                            patientId={patientId}
+                            patientName={patientName}
+                            encounterDate={encounter.encounter_date}
                         />
                     </div>
 
