@@ -15,6 +15,11 @@ import {
 import { isAuthenticated } from '@/lib/auth';
 import { appendReferral, MAX_REFERRAL_CHARS, parseReferralDob, type ImportedReferral, type ReferralIntakeMode } from '@/lib/referral-text';
 import { findAutoLinkArchiveFileId, relinkUnlinkedGenieAppointmentsForPatient } from '@/app/actions/genie-schedule';
+import {
+    LOCAL_PATIENT_DEMOGRAPHIC_KEYS,
+    upsertLocalPatientDemographics,
+    type LocalPatientDemographicPatch,
+} from '@/lib/local-demographics';
 
 // Re-export patient name normalization helpers
 export { cleanPatientDisplayName, normalizePatientName };
@@ -39,15 +44,12 @@ export async function createPatient(
         metadata?.genie_file_id ||
         (await findAutoLinkArchiveFileId(cleanName, metadata?.date_of_birth));
 
+    // Cloud-safe fields ONLY: never store DOB, Medicare #, email, mobile in Supabase
     const insertPayload: {
         display_name: string;
         normalized_name: string;
         identity_verified: boolean;
-        date_of_birth?: string;
-        medicare_number?: string;
-        email?: string;
         referring_doctor?: string;
-        mobile?: string;
         genie_file_id?: string;
     } = {
         display_name: cleanName,
@@ -55,11 +57,7 @@ export async function createPatient(
         identity_verified: false
     };
 
-    if (metadata?.date_of_birth) insertPayload.date_of_birth = metadata.date_of_birth;
-    if (metadata?.medicare_number) insertPayload.medicare_number = metadata.medicare_number;
-    if (metadata?.email) insertPayload.email = metadata.email;
     if (metadata?.referring_doctor) insertPayload.referring_doctor = metadata.referring_doctor;
-    if (metadata?.mobile) insertPayload.mobile = metadata.mobile;
     if (resolvedGenieFileId) insertPayload.genie_file_id = resolvedGenieFileId;
 
     let patientId: string;
@@ -72,27 +70,23 @@ export async function createPatient(
         .single();
 
     if (error) {
-        // If patient with this normalized_name already exists, backfill empty fields and return their existing id
+        // If patient with this normalized_name already exists, backfill ONLY cloud-safe fields (referrer, genie_file_id)
         if (error.code === '23505') {
             const { data: existing } = await supabase
                 .from('canonical_patient')
-                .select('id, date_of_birth, medicare_number, email, referring_doctor, mobile, genie_file_id')
+                .select('id, referring_doctor, genie_file_id')
                 .eq('normalized_name', normalizedName)
                 .maybeSingle();
             if (existing?.id) {
                 patientId = existing.id;
-                const backfill: Record<string, string> = {};
-                if (!existing.date_of_birth && metadata?.date_of_birth) backfill.date_of_birth = metadata.date_of_birth;
-                if (!existing.medicare_number && metadata?.medicare_number) backfill.medicare_number = metadata.medicare_number;
-                if (!existing.email && metadata?.email) backfill.email = metadata.email;
-                if (!existing.referring_doctor && metadata?.referring_doctor) backfill.referring_doctor = metadata.referring_doctor;
-                if (!existing.mobile && metadata?.mobile) backfill.mobile = metadata.mobile;
+                const cloudBackfill: Record<string, string> = {};
+                if (!existing.referring_doctor && metadata?.referring_doctor) cloudBackfill.referring_doctor = metadata.referring_doctor;
                 if (!existing.genie_file_id && resolvedGenieFileId) {
-                    backfill.genie_file_id = resolvedGenieFileId;
+                    cloudBackfill.genie_file_id = resolvedGenieFileId;
                     linkedArchive = true;
                 }
-                if (Object.keys(backfill).length > 0) {
-                    await supabase.from('canonical_patient').update(backfill).eq('id', patientId);
+                if (Object.keys(cloudBackfill).length > 0) {
+                    await supabase.from('canonical_patient').update(cloudBackfill).eq('id', patientId);
                 }
             } else {
                 throw new Error(error.message);
@@ -103,6 +97,16 @@ export async function createPatient(
     } else {
         patientId = data.id;
         linkedArchive = Boolean(resolvedGenieFileId);
+    }
+
+    // Store sensitive demographics strictly in local SQLite DB
+    const localPatch: LocalPatientDemographicPatch = {};
+    if (metadata?.date_of_birth) localPatch.date_of_birth = metadata.date_of_birth;
+    if (metadata?.medicare_number) localPatch.medicare_number = metadata.medicare_number;
+    if (metadata?.email) localPatch.email = metadata.email;
+    if (metadata?.mobile) localPatch.mobile = metadata.mobile;
+    if (Object.keys(localPatch).length > 0) {
+        upsertLocalPatientDemographics(patientId, localPatch, { overwrite: false });
     }
 
     const linkedAppointmentsCount = await relinkUnlinkedGenieAppointmentsForPatient(
@@ -120,15 +124,38 @@ export async function createPatient(
 export async function updatePatientDetails(patientId: string, updates: Partial<PatientDetails>) {
     // Remove id from updates if present to avoid PK update error
     const { id, ...safeUpdates } = updates;
+    void id;
 
-    const { error } = await supabase
-        .from('canonical_patient')
-        .update(safeUpdates)
-        .eq('id', patientId);
+    // Split sensitive demographic fields (local SQLite ONLY) from cloud-safe fields (Supabase)
+    const localKeySet = new Set<string>(LOCAL_PATIENT_DEMOGRAPHIC_KEYS);
+    const localUpdates: LocalPatientDemographicPatch = {};
+    const cloudUpdates: Record<string, unknown> = {};
 
-    if (error) throw new Error(error.message);
+    for (const [key, value] of Object.entries(safeUpdates)) {
+        if (localKeySet.has(key)) {
+            (localUpdates as Record<string, unknown>)[key] = value;
+        } else {
+            cloudUpdates[key] = value;
+        }
+    }
+
+    if (Object.keys(localUpdates).length > 0) {
+        upsertLocalPatientDemographics(patientId, localUpdates, { overwrite: true });
+    }
+
+    if (Object.keys(cloudUpdates).length > 0) {
+        const { error } = await supabase
+            .from('canonical_patient')
+            .update(cloudUpdates)
+            .eq('id', patientId);
+
+        if (error) throw new Error(error.message);
+    }
+
     invalidatePatientCache(patientId);
+    invalidateDashboardCache();
     revalidatePath('/patient/[id]');
+    revalidatePath('/');
 }
 
 export async function savePatientClinicalSnapshot(

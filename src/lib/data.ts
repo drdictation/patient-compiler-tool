@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { ClinicalSnapshot } from './clinical-snapshot';
 import { getCached } from './server-cache';
 import { readEncounterNotes, type ImportedReferral } from './referral-text';
+import { getAllLocalPatientDemographics, getLocalPatientDemographics } from './local-demographics';
 
 export type { ClinicalSnapshot };
 
@@ -104,10 +105,19 @@ async function fetchAllPaginated<T>(
 
 export async function getAllPatientDirectory(): Promise<PatientDirectoryItem[]> {
     return getCached('dashboard:directory', 45_000, async () => {
+        const localDemographics = getAllLocalPatientDemographics();
         // Optional fast RPC if supabase_migration_speed_boost.sql has been applied.
         const rpcRes = await supabase.rpc('get_patient_directory_fast');
         if (!rpcRes.error && Array.isArray(rpcRes.data)) {
-            return rpcRes.data as PatientDirectoryItem[];
+            return (rpcRes.data as PatientDirectoryItem[]).map((patient) => {
+                const local = localDemographics.get(patient.id);
+                if (!local) return patient;
+                return {
+                    ...patient,
+                    date_of_birth: local.date_of_birth || patient.date_of_birth || null,
+                    medicare_number: local.medicare_number || patient.medicare_number || null,
+                };
+            });
         }
 
         const [summaryRes, identifierRes] = await Promise.all([
@@ -142,9 +152,12 @@ export async function getAllPatientDirectory(): Promise<PatientDirectoryItem[]> 
 
         return (summaryRes.data || []).map((patient) => {
             const ids = identifierMap.get(patient.id);
-            return ids
-                ? { ...patient, date_of_birth: ids.date_of_birth, medicare_number: ids.medicare_number }
-                : patient;
+            const local = localDemographics.get(patient.id);
+            return {
+                ...patient,
+                date_of_birth: local?.date_of_birth || ids?.date_of_birth || null,
+                medicare_number: local?.medicare_number || ids?.medicare_number || null,
+            };
         });
     });
 }
@@ -167,7 +180,20 @@ export async function getPatientDetails(id: string) {
             .maybeSingle();
 
         if (error) throw error;
-        return data as PatientDetails | null;
+        if (!data) return null;
+        const local = getLocalPatientDemographics(id);
+        if (!local) return data as PatientDetails;
+        return {
+            ...(data as PatientDetails),
+            date_of_birth: local.date_of_birth ?? data.date_of_birth ?? null,
+            medicare_number: local.medicare_number ?? data.medicare_number ?? null,
+            address: local.address ?? data.address ?? null,
+            ihi_number: local.ihi_number ?? data.ihi_number ?? null,
+            private_health_number: local.private_health_number ?? data.private_health_number ?? null,
+            mobile: local.mobile ?? data.mobile ?? null,
+            email: local.email ?? data.email ?? null,
+            dva_number: local.dva_number ?? data.dva_number ?? null,
+        };
     });
 }
 

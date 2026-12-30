@@ -8,6 +8,13 @@ import {
     parseQuickReportText,
     type CanonicalPatientMatchCandidate,
 } from './quickreport-parser';
+import {
+    getAllLocalPatientDemographics,
+    upsertLocalAppointmentDemographics,
+    upsertLocalPatientDemographics,
+    type LocalAppointmentDemographics,
+    type LocalPatientDemographicPatch,
+} from '../local-demographics';
 
 export interface GenieIngestFileSummary {
     fileName: string;
@@ -82,6 +89,7 @@ async function fetchAllCanonicalPatients(
 ): Promise<CanonicalPatientMatchCandidate[]> {
     const PAGE_SIZE = 1000;
     const patients: CanonicalPatientMatchCandidate[] = [];
+    const localDemographics = getAllLocalPatientDemographics();
 
     for (let from = 0; ; from += PAGE_SIZE) {
         const { data, error } = await supabaseClient
@@ -94,7 +102,16 @@ async function fetchAllCanonicalPatients(
             throw new Error(`Failed to fetch canonical_patient: ${error.message}`);
         }
         if (!data || data.length === 0) break;
-        patients.push(...(data as CanonicalPatientMatchCandidate[]));
+        for (const row of data as CanonicalPatientMatchCandidate[]) {
+            const local = localDemographics.get(row.id);
+            patients.push({
+                ...row,
+                date_of_birth: local?.date_of_birth || row.date_of_birth || null,
+                medicare_number: local?.medicare_number || row.medicare_number || null,
+                email: local?.email || row.email || null,
+                mobile: local?.mobile || row.mobile || null,
+            });
+        }
         if (data.length < PAGE_SIZE) break;
     }
 
@@ -209,8 +226,10 @@ export async function ingestGenieExportsDir(
 
             const nowIso = new Date().toISOString();
             const upsertPayload: Array<Record<string, unknown>> = [];
+            const localApptRows: Array<Omit<LocalAppointmentDemographics, 'updated_at'> & { updated_at: string }> = [];
             const fileDedupeKeys = new Set<string>();
-            const pendingBackfills = new Map<string, Record<string, string>>();
+            const pendingCloudReferrerBackfills = new Map<string, string>();
+            const pendingLocalBackfills = new Map<string, LocalPatientDemographicPatch>();
 
             for (const row of parsed.rows) {
                 fileDedupeKeys.add(row.dedupeKey);
@@ -227,16 +246,48 @@ export async function ingestGenieExportsDir(
 
                         const currentState = patientMap.get(matched.id) || matched;
                         const patch = computeDemographicBackfill(currentState, row);
+                        if (patch.referring_doctor) {
+                            pendingCloudReferrerBackfills.set(matched.id, patch.referring_doctor);
+                        }
+
+                        const localPatch: LocalPatientDemographicPatch = {};
+                        if (patch.date_of_birth) localPatch.date_of_birth = patch.date_of_birth;
+                        if (patch.medicare_number) localPatch.medicare_number = patch.medicare_number;
+                        if (patch.email) localPatch.email = patch.email;
+                        if (patch.mobile) localPatch.mobile = patch.mobile;
+                        if (row.sex) localPatch.sex = row.sex;
+                        if (row.usualGp) localPatch.usual_gp = row.usualGp;
+
+                        if (Object.keys(localPatch).length > 0) {
+                            const mergedLocal = { ...(pendingLocalBackfills.get(matched.id) || {}), ...localPatch };
+                            pendingLocalBackfills.set(matched.id, mergedLocal);
+                        }
                         if (Object.keys(patch).length > 0) {
-                            const merged = { ...(pendingBackfills.get(matched.id) || {}), ...patch };
-                            pendingBackfills.set(matched.id, merged);
                             patientMap.set(matched.id, { ...currentState, ...patch });
                         }
                     } else {
                         fileSummary.unmatchedCount++;
                     }
+
+                    // Store full appointment demographics strictly in local SQLite
+                    localApptRows.push({
+                        dedupe_key: row.dedupeKey,
+                        canonical_patient_id: canonicalPatientId,
+                        appointment_date: row.appointmentDate,
+                        raw_name: row.rawName,
+                        first_name: row.firstName,
+                        surname: row.surname,
+                        dob: row.dob,
+                        sex: row.sex,
+                        medicare_number: row.medicareNumber,
+                        mobile: row.mobile,
+                        email: row.email,
+                        usual_gp: row.usualGp,
+                        updated_at: nowIso,
+                    });
                 }
 
+                // Cloud payload: ONLY name, referrer, reason, schedule times (NO extra demographics)
                 upsertPayload.push({
                     dedupe_key: row.dedupeKey,
                     appointment_date: row.appointmentDate,
@@ -244,13 +295,13 @@ export async function ingestGenieExportsDir(
                     raw_name: row.rawName,
                     first_name: row.firstName,
                     surname: row.surname,
-                    dob: row.dob,
-                    sex: row.sex,
-                    medicare_number: row.medicareNumber,
-                    mobile: row.mobile,
-                    email: row.email,
+                    dob: null,
+                    sex: null,
+                    medicare_number: null,
+                    mobile: null,
+                    email: null,
                     referring_doctor: row.referringDoctor,
-                    usual_gp: row.usualGp,
+                    usual_gp: null,
                     reason: row.reason,
                     is_non_patient_block: row.isNonPatientBlock,
                     canonical_patient_id: canonicalPatientId,
@@ -261,16 +312,27 @@ export async function ingestGenieExportsDir(
             }
 
             if (!dryRun) {
-                // 1. Backfill empty demographics on matched canonical_patient rows
-                for (const [patientId, patch] of pendingBackfills.entries()) {
+                // 1a. Save full appointment demographics to local SQLite ONLY
+                if (localApptRows.length > 0) {
+                    upsertLocalAppointmentDemographics(localApptRows);
+                }
+
+                // 1b. Backfill empty demographics on matched patients in local SQLite ONLY
+                for (const [patientId, localPatch] of pendingLocalBackfills.entries()) {
+                    const updated = upsertLocalPatientDemographics(patientId, localPatch, { overwrite: false });
+                    if (updated) {
+                        fileSummary.backfilledCount++;
+                    }
+                }
+
+                // 1c. Backfill ONLY referring_doctor in Supabase canonical_patient
+                for (const [patientId, referringDoctor] of pendingCloudReferrerBackfills.entries()) {
                     const { error: patchError } = await supabaseClient
                         .from('canonical_patient')
-                        .update(patch)
+                        .update({ referring_doctor: referringDoctor })
                         .eq('id', patientId);
                     if (patchError) {
-                        console.warn(`[genie-ingest] Backfill failed for ${patientId}:`, patchError.message);
-                    } else {
-                        fileSummary.backfilledCount++;
+                        console.warn(`[genie-ingest] Referrer backfill failed for ${patientId}:`, patchError.message);
                     }
                 }
 
@@ -326,7 +388,7 @@ export async function ingestGenieExportsDir(
                 // 4. Archive file into processed/
                 fileSummary.archivedTo = await moveFileToProcessed(filePath, processedDir);
             } else {
-                fileSummary.backfilledCount = pendingBackfills.size;
+                fileSummary.backfilledCount = pendingLocalBackfills.size;
             }
 
             summary.filesProcessed++;

@@ -57,7 +57,7 @@ test('parseQuickReportText parses CRLF tab-delimited Genie export and leave bloc
     assert.equal(marchesan.surname, 'Marchesan');
     assert.equal(marchesan.dob, '2003-09-16');
     assert.equal(marchesan.usualGp, 'Dr Ozge Tanrikut');
-    assert.equal(marchesan.dedupeKey, '2027-01-14|10:00:00|maximilian|marchesan|2003-09-16');
+    assert.equal(marchesan.dedupeKey, '2027-01-14|10:00:00|maximilian|marchesan');
 
     const stokes = result.rows[2];
     assert.equal(stokes.dob, '2001-04-02');

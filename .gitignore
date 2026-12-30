@@ -41,3 +41,8 @@ yarn-error.log*
 next-env.d.ts
 
 /public/static/referral-ocr/
+
+# Local-only patient demographics SQLite DB (never commit)
+/data/local-demographics.sqlite
+/data/local-demographics.sqlite-wal
+/data/local-demographics.sqlite-shm

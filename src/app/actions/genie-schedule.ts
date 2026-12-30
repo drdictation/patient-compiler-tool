@@ -11,8 +11,14 @@ import {
     isMissingTableError,
     type GenieIngestSummary,
 } from '@/lib/genie/quickreport-ingest';
-import { computeDemographicBackfill } from '@/lib/genie/quickreport-parser';
 import { matchGeniePatients, type PatientIndexEntry } from '@/lib/genie/matcher';
+import {
+    getAllLocalPatientDemographics,
+    getLocalAppointmentDemographicsMap,
+    linkLocalAppointmentDemographics,
+    upsertLocalPatientDemographics,
+    type LocalPatientDemographicPatch,
+} from '@/lib/local-demographics';
 
 const PATIENT_INDEX_PATH = path.join(process.cwd(), 'data', 'genie', 'patient-index.json');
 let cachedArchiveIndex: PatientIndexEntry[] | null = null;
@@ -139,12 +145,31 @@ export async function getGenieAppointments(options?: {
         }
 
         const rawAppointments = (data || []) as GenieAppointment[];
-        const hasUnlinked = rawAppointments.some(
+        const dedupeKeys = rawAppointments.map((a) => a.dedupe_key);
+        const localApptMap = getLocalAppointmentDemographicsMap(dedupeKeys);
+        const localPatientMap = getAllLocalPatientDemographics();
+
+        // Merge local-only SQLite demographics onto cloud appointment records (no-op on Vercel)
+        const mergedAppointments = rawAppointments.map((a) => {
+            const localAppt = localApptMap.get(a.dedupe_key);
+            const localPt = a.canonical_patient_id ? localPatientMap.get(a.canonical_patient_id) : undefined;
+            return {
+                ...a,
+                dob: localAppt?.dob ?? localPt?.date_of_birth ?? a.dob ?? null,
+                sex: localAppt?.sex ?? localPt?.sex ?? a.sex ?? null,
+                medicare_number: localAppt?.medicare_number ?? localPt?.medicare_number ?? a.medicare_number ?? null,
+                mobile: localAppt?.mobile ?? localPt?.mobile ?? a.mobile ?? null,
+                email: localAppt?.email ?? localPt?.email ?? a.email ?? null,
+                usual_gp: localAppt?.usual_gp ?? localPt?.usual_gp ?? a.usual_gp ?? null,
+            };
+        });
+
+        const hasUnlinked = mergedAppointments.some(
             (a) => !a.canonical_patient_id && !a.is_non_patient_block && a.status === 'active'
         );
         const archiveIndex = hasUnlinked ? await loadGenieArchiveIndex() : [];
 
-        const appointments = rawAppointments.map((a) => {
+        const appointments = mergedAppointments.map((a) => {
             if (!a.canonical_patient_id && !a.is_non_patient_block && a.status === 'active') {
                 const fullName = [a.first_name, a.surname].filter(Boolean).join(' ').trim() || a.raw_name;
                 return {
@@ -220,21 +245,27 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
         const cleanName = cleanPatientDisplayName(rawDisplayName);
         const normalizedName = normalizePatientName(cleanName);
 
+        // Read sensitive demographics from local SQLite (fallback to legacy cloud fields if not wiped yet)
+        const localApptDemo = getLocalAppointmentDemographicsMap([typedAppt.dedupe_key]).get(typedAppt.dedupe_key);
+        const effectiveDob = localApptDemo?.dob ?? typedAppt.dob ?? null;
+        const effectiveMedicare = localApptDemo?.medicare_number ?? typedAppt.medicare_number ?? null;
+        const effectiveEmail = localApptDemo?.email ?? typedAppt.email ?? null;
+        const effectiveMobile = localApptDemo?.mobile ?? typedAppt.mobile ?? null;
+        const effectiveSex = localApptDemo?.sex ?? typedAppt.sex ?? null;
+        const effectiveUsualGp = localApptDemo?.usual_gp ?? typedAppt.usual_gp ?? null;
+
         const archiveIndex = await loadGenieArchiveIndex();
-        const archiveMatch = matchGeniePatients(cleanName, typedAppt.dob, archiveIndex);
+        const archiveMatch = matchGeniePatients(cleanName, effectiveDob, archiveIndex);
         const matchedArchiveFileId = archiveMatch.autoLoadEntry?.filePath || null;
         let linkedArchive = false;
 
+        // Cloud payload: ONLY name, referrer, genie_file_id (NO extra demographics)
         const insertPayload: Record<string, unknown> = {
             display_name: cleanName,
             normalized_name: normalizedName,
             identity_verified: false,
         };
-        if (typedAppt.dob) insertPayload.date_of_birth = typedAppt.dob;
-        if (typedAppt.medicare_number) insertPayload.medicare_number = typedAppt.medicare_number;
-        if (typedAppt.email) insertPayload.email = typedAppt.email;
         if (typedAppt.referring_doctor) insertPayload.referring_doctor = typedAppt.referring_doctor;
-        if (typedAppt.mobile) insertPayload.mobile = typedAppt.mobile;
         if (matchedArchiveFileId) {
             insertPayload.genie_file_id = matchedArchiveFileId;
         }
@@ -250,11 +281,11 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
             .single();
 
         if (createError) {
-            // If patient with this normalized_name already exists, reuse & backfill empty demographics
+            // If patient with this normalized_name already exists, reuse & backfill ONLY cloud-safe fields
             if (createError.code === '23505') {
                 const { data: existing, error: existingErr } = await supabase
                     .from('canonical_patient')
-                    .select('id, display_name, normalized_name, date_of_birth, medicare_number, email, referring_doctor, mobile, genie_file_id')
+                    .select('id, display_name, normalized_name, referring_doctor, genie_file_id')
                     .eq('normalized_name', normalizedName)
                     .maybeSingle();
                 if (existingErr || !existing) {
@@ -264,21 +295,16 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
                 finalDisplayName = existing.display_name;
                 finalNormalizedName = existing.normalized_name;
 
-                const patch: Record<string, string> = {
-                    ...computeDemographicBackfill(existing, {
-                        dob: typedAppt.dob,
-                        medicareNumber: typedAppt.medicare_number,
-                        email: typedAppt.email,
-                        referringDoctor: typedAppt.referring_doctor,
-                        mobile: typedAppt.mobile,
-                    }),
-                };
+                const cloudPatch: Record<string, string> = {};
+                if (!existing.referring_doctor && typedAppt.referring_doctor) {
+                    cloudPatch.referring_doctor = typedAppt.referring_doctor;
+                }
                 if (!existing.genie_file_id && matchedArchiveFileId) {
-                    patch.genie_file_id = matchedArchiveFileId;
+                    cloudPatch.genie_file_id = matchedArchiveFileId;
                     linkedArchive = true;
                 }
-                if (Object.keys(patch).length > 0) {
-                    await supabase.from('canonical_patient').update(patch).eq('id', patientId);
+                if (Object.keys(cloudPatch).length > 0) {
+                    await supabase.from('canonical_patient').update(cloudPatch).eq('id', patientId);
                 }
             } else {
                 return { success: false, error: createError.message };
@@ -294,6 +320,21 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
             return { success: false, error: 'Failed to resolve patient ID.' };
         }
 
+        // Persist sensitive demographics strictly in local SQLite
+        upsertLocalPatientDemographics(
+            patientId,
+            {
+                date_of_birth: effectiveDob,
+                medicare_number: effectiveMedicare,
+                email: effectiveEmail,
+                mobile: effectiveMobile,
+                sex: effectiveSex,
+                usual_gp: effectiveUsualGp,
+            },
+            { overwrite: false }
+        );
+        linkLocalAppointmentDemographics(typedAppt.dedupe_key, patientId);
+
         const nowIso = new Date().toISOString();
         let linkedCount = 0;
 
@@ -308,24 +349,25 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
         }
         linkedCount = 1;
 
-        // Also link any other unlinked appointments with the same normalized first+surname and DOB
+        // Also link any other unlinked appointments with same normalized first+surname (and matching local DOB if present)
         if (typedAppt.first_name && typedAppt.surname) {
-            let siblingQuery = supabase
+            const { data: candidates } = await supabase
                 .from('genie_appointments')
-                .select('id')
+                .select('id, dedupe_key, dob')
                 .is('canonical_patient_id', null)
                 .eq('is_non_patient_block', false)
                 .ilike('first_name', typedAppt.first_name.trim())
                 .ilike('surname', typedAppt.surname.trim());
 
-            if (typedAppt.dob) {
-                siblingQuery = siblingQuery.eq('dob', typedAppt.dob);
-            } else {
-                siblingQuery = siblingQuery.is('dob', null);
-            }
+            const siblingCandidates = (candidates || []).filter((s) => s.id !== appointmentId);
+            const siblingLocalMap = getLocalAppointmentDemographicsMap(siblingCandidates.map((s) => s.dedupe_key));
+            const matchingSiblings = siblingCandidates.filter((s) => {
+                const sDob = siblingLocalMap.get(s.dedupe_key)?.dob ?? s.dob ?? null;
+                if (effectiveDob && sDob && effectiveDob !== sDob) return false;
+                return true;
+            });
 
-            const { data: siblings } = await siblingQuery;
-            const siblingIds = (siblings || []).map((s) => s.id).filter((id) => id !== appointmentId);
+            const siblingIds = matchingSiblings.map((s) => s.id);
             if (siblingIds.length > 0) {
                 const { error: sibErr } = await supabase
                     .from('genie_appointments')
@@ -333,6 +375,9 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
                     .in('id', siblingIds);
                 if (!sibErr) {
                     linkedCount += siblingIds.length;
+                    for (const s of matchingSiblings) {
+                        linkLocalAppointmentDemographics(s.dedupe_key, patientId);
+                    }
                 }
             }
         }
@@ -355,8 +400,8 @@ export async function createAndLinkGeniePatientAction(appointmentId: string): Pr
                 record_count: 0,
                 referring_doctor: typedAppt.referring_doctor,
                 next_recall_date: null,
-                date_of_birth: typedAppt.dob,
-                medicare_number: typedAppt.medicare_number,
+                date_of_birth: effectiveDob,
+                medicare_number: effectiveMedicare,
             },
         };
     } catch (err) {
@@ -389,23 +434,30 @@ export async function linkGenieAppointmentToPatientAction(
         }
 
         const typedAppt = appt as GenieAppointment;
-        const patch = computeDemographicBackfill(patient, {
-            dob: typedAppt.dob,
-            medicareNumber: typedAppt.medicare_number,
-            email: typedAppt.email,
-            referringDoctor: typedAppt.referring_doctor,
-            mobile: typedAppt.mobile,
-        });
+        const localApptDemo = getLocalAppointmentDemographicsMap([typedAppt.dedupe_key]).get(typedAppt.dedupe_key);
 
-        if (Object.keys(patch).length > 0) {
+        // Backfill ONLY referring_doctor in Supabase canonical_patient
+        if ((!patient.referring_doctor || !patient.referring_doctor.trim()) && typedAppt.referring_doctor) {
             const { error: patchError } = await supabase
                 .from('canonical_patient')
-                .update(patch)
+                .update({ referring_doctor: typedAppt.referring_doctor })
                 .eq('id', canonicalPatientId);
             if (patchError) {
-                console.warn('[genie_appointments] Backfill during link failed:', patchError.message);
+                console.warn('[genie_appointments] Referrer backfill during link failed:', patchError.message);
             }
         }
+
+        // Backfill sensitive demographics strictly in local SQLite
+        const localPatch: LocalPatientDemographicPatch = {
+            date_of_birth: localApptDemo?.dob ?? typedAppt.dob,
+            medicare_number: localApptDemo?.medicare_number ?? typedAppt.medicare_number,
+            email: localApptDemo?.email ?? typedAppt.email,
+            mobile: localApptDemo?.mobile ?? typedAppt.mobile,
+            sex: localApptDemo?.sex ?? typedAppt.sex,
+            usual_gp: localApptDemo?.usual_gp ?? typedAppt.usual_gp,
+        };
+        upsertLocalPatientDemographics(canonicalPatientId, localPatch, { overwrite: false });
+        linkLocalAppointmentDemographics(typedAppt.dedupe_key, canonicalPatientId);
 
         const { error: linkError } = await supabase
             .from('genie_appointments')
@@ -467,7 +519,7 @@ export async function relinkUnlinkedGenieAppointmentsForPatient(
 
         const { data: rows, error } = await supabase
             .from('genie_appointments')
-            .select('id, first_name, surname, raw_name, dob, medicare_number, email, referring_doctor, mobile')
+            .select('id, dedupe_key, first_name, surname, raw_name, dob, medicare_number, email, referring_doctor, mobile, sex, usual_gp')
             .is('canonical_patient_id', null)
             .eq('is_non_patient_block', false)
             .eq('status', 'active');
@@ -479,11 +531,13 @@ export async function relinkUnlinkedGenieAppointmentsForPatient(
         }
         if (!rows || rows.length === 0) return 0;
 
+        const localApptMap = getLocalAppointmentDemographicsMap(rows.map((r) => r.dedupe_key));
         const normalizedTargetDob = dob ? dob.slice(0, 10) : null;
         const matched = rows.filter((r) => {
             const fullName = [r.first_name, r.surname].filter(Boolean).join(' ').trim() || r.raw_name;
             if (normalizePatientName(fullName) !== targetNorm) return false;
-            const rowDob = r.dob ? String(r.dob).slice(0, 10) : null;
+            const localDob = localApptMap.get(r.dedupe_key)?.dob ?? r.dob;
+            const rowDob = localDob ? String(localDob).slice(0, 10) : null;
             if (normalizedTargetDob && rowDob && normalizedTargetDob !== rowDob) return false;
             return true;
         });
@@ -502,24 +556,37 @@ export async function relinkUnlinkedGenieAppointmentsForPatient(
             return 0;
         }
 
-        // Backfill any empty demographics on canonical_patient from the first matched appointment
-        const { data: patient } = await supabase
-            .from('canonical_patient')
-            .select('id, display_name, normalized_name, date_of_birth, medicare_number, email, referring_doctor, mobile')
-            .eq('id', patientId)
-            .maybeSingle();
+        // Link and backfill sensitive demographics strictly in local SQLite
+        const first = matched[0];
+        const firstLocal = localApptMap.get(first.dedupe_key);
+        upsertLocalPatientDemographics(
+            patientId,
+            {
+                date_of_birth: firstLocal?.dob ?? first.dob,
+                medicare_number: firstLocal?.medicare_number ?? first.medicare_number,
+                email: firstLocal?.email ?? first.email,
+                mobile: firstLocal?.mobile ?? first.mobile,
+                sex: firstLocal?.sex ?? first.sex,
+                usual_gp: firstLocal?.usual_gp ?? first.usual_gp,
+            },
+            { overwrite: false }
+        );
+        for (const m of matched) {
+            linkLocalAppointmentDemographics(m.dedupe_key, patientId);
+        }
 
-        if (patient) {
-            const first = matched[0];
-            const patch = computeDemographicBackfill(patient, {
-                dob: first.dob,
-                medicareNumber: first.medicare_number,
-                email: first.email,
-                referringDoctor: first.referring_doctor,
-                mobile: first.mobile,
-            });
-            if (Object.keys(patch).length > 0) {
-                await supabase.from('canonical_patient').update(patch).eq('id', patientId);
+        // Backfill ONLY referring_doctor in Supabase canonical_patient
+        if (first.referring_doctor) {
+            const { data: patient } = await supabase
+                .from('canonical_patient')
+                .select('id, referring_doctor')
+                .eq('id', patientId)
+                .maybeSingle();
+            if (patient && (!patient.referring_doctor || !patient.referring_doctor.trim())) {
+                await supabase
+                    .from('canonical_patient')
+                    .update({ referring_doctor: first.referring_doctor })
+                    .eq('id', patientId);
             }
         }
 
@@ -586,33 +653,35 @@ export async function searchCreatePatientSuggestionsAction(query: string): Promi
     try {
         const { data, error } = await supabase
             .from('genie_appointments')
-            .select('id, first_name, surname, raw_name, dob, appointment_date, referring_doctor')
+            .select('id, dedupe_key, first_name, surname, raw_name, dob, appointment_date, referring_doctor')
             .is('canonical_patient_id', null)
             .eq('is_non_patient_block', false)
             .eq('status', 'active')
             .order('appointment_date', { ascending: true });
 
         if (!error && data) {
+            const localApptMap = getLocalAppointmentDemographicsMap(data.map((r) => r.dedupe_key));
             const calSeen = new Set<string>();
             for (const row of data) {
                 if (calendarMatches.length >= 5) break;
                 const displayName =
                     [row.first_name, row.surname].filter(Boolean).join(' ').trim() || row.raw_name;
-                const haystack = [displayName, row.first_name, row.surname, row.raw_name, row.dob]
+                const effectiveDob = localApptMap.get(row.dedupe_key)?.dob ?? row.dob ?? null;
+                const haystack = [displayName, row.first_name, row.surname, row.raw_name, effectiveDob]
                     .filter(Boolean)
                     .join(' ')
                     .toLowerCase();
                 if (!tokens.every((t) => haystack.includes(t))) continue;
 
-                const dedupeKey = `${normalizePatientName(displayName)}|${row.dob || ''}`;
+                const dedupeKey = `${normalizePatientName(displayName)}|${effectiveDob || ''}`;
                 if (calSeen.has(dedupeKey)) continue;
                 calSeen.add(dedupeKey);
 
-                const archiveHint = findArchiveHint(displayName, row.dob, archiveIndex);
+                const archiveHint = findArchiveHint(displayName, effectiveDob, archiveIndex);
                 calendarMatches.push({
                     appointmentId: row.id,
                     displayName,
-                    dob: row.dob,
+                    dob: effectiveDob,
                     appointmentDate: row.appointment_date,
                     referringDoctor: row.referring_doctor,
                     hasArchiveMatch: Boolean(archiveHint),

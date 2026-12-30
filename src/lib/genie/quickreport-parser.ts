@@ -250,7 +250,7 @@ function buildDedupeKey(row: {
     if (row.isNonPatientBlock) {
         return `${row.appointmentDate}|${row.startTime}|block|${normalizeNamePart(row.rawName)}`;
     }
-    return `${row.appointmentDate}|${row.startTime}|${normalizeNamePart(row.firstName)}|${normalizeNamePart(row.surname)}|${row.dob || ''}`;
+    return `${row.appointmentDate}|${row.startTime}|${normalizeNamePart(row.firstName)}|${normalizeNamePart(row.surname)}`;
 }
 
 function detectDelimiter(headerLine: string): '\t' | ',' {
