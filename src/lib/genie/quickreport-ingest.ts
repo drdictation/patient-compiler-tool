@@ -319,7 +319,7 @@ export async function ingestGenieExportsDir(
 
                 // 1b. Backfill empty demographics on matched patients in local SQLite ONLY
                 for (const [patientId, localPatch] of pendingLocalBackfills.entries()) {
-                    const updated = upsertLocalPatientDemographics(patientId, localPatch, { overwrite: false });
+                    const updated = upsertLocalPatientDemographics(patientId, { ...localPatch, source: 'genie_quickreport' }, { overwriteNonEmpty: true });
                     if (updated) {
                         fileSummary.backfilledCount++;
                     }

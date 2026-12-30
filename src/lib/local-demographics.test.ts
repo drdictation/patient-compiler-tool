@@ -5,10 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import {
     closeLocalDemographicsDb,
+    countDirectoryDoctors,
+    countDirectoryPatients,
     getAllLocalPatientDemographics,
+    getDirectoryPatientByCanonicalId,
+    getGeneratedFormById,
     getLocalAppointmentDemographicsMap,
     getLocalPatientDemographics,
+    insertGeneratedForm,
     linkLocalAppointmentDemographics,
+    listDirectoryDoctors,
+    listGeneratedForms,
+    searchDirectoryPatients,
+    upsertDirectoryDoctors,
+    upsertDirectoryPatients,
     upsertLocalAppointmentDemographics,
     upsertLocalPatientDemographics,
 } from './local-demographics';
@@ -90,6 +100,95 @@ test('local-demographics stores, backfills empty-only, and overwrites explicitly
         const apptMap = getLocalAppointmentDemographicsMap(['2027-01-14|09:00:00|jane|doe']);
         assert.equal(apptMap.get('2027-01-14|09:00:00|jane|doe')?.canonical_patient_id, 'p-1');
         assert.equal(apptMap.get('2027-01-14|09:00:00|jane|doe')?.dob, '1984-09-04');
+    } finally {
+        closeLocalDemographicsDb();
+        if (prevEnv === undefined) delete process.env.LOCAL_DEMOGRAPHICS_DB_PATH;
+        else process.env.LOCAL_DEMOGRAPHICS_DB_PATH = prevEnv;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('directory_patients overwrites stale address on newer Genie import and tracks generated_forms', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pct-local-dir-'));
+    const dbPath = path.join(tmpDir, 'test.sqlite');
+    const prevEnv = process.env.LOCAL_DEMOGRAPHICS_DB_PATH;
+    process.env.LOCAL_DEMOGRAPHICS_DB_PATH = dbPath;
+
+    try {
+        // Seed old XML value
+        const seedRes = upsertDirectoryPatients(
+            [
+                {
+                    canonical_patient_id: 'cp-1',
+                    name: 'John Smith',
+                    firstname: 'John',
+                    surname: 'Smith',
+                    dob: '1970-05-10',
+                    urn: '123456',
+                    address: '1 Old St, Fitzroy VIC 3065',
+                    full_address: '1 Old St, Fitzroy VIC 3065',
+                    mobile_phone: '0400000001',
+                    sex: 'M',
+                },
+            ],
+            { overwriteNonEmpty: false, source: 'xml_seed' }
+        );
+        assert.equal(seedRes.inserted, 1);
+        assert.equal(countDirectoryPatients(), 1);
+        assert.equal(getDirectoryPatientByCanonicalId('cp-1')?.address, '1 Old St, Fitzroy VIC 3065');
+
+        // Newer Genie export updates address and mobile, preserves URN/sex
+        const genieRes = upsertDirectoryPatients(
+            [
+                {
+                    canonical_patient_id: 'cp-1',
+                    name: 'John Smith',
+                    dob: '1970-05-10',
+                    address: '99 New Ave, Carlton VIC 3053',
+                    full_address: '99 New Ave, Carlton VIC 3053',
+                    mobile_phone: '0499999999',
+                    urn: null,
+                },
+            ],
+            { overwriteNonEmpty: true, source: 'genie_xml' }
+        );
+        assert.equal(genieRes.updated, 1);
+        const refreshed = getDirectoryPatientByCanonicalId('cp-1');
+        assert.equal(refreshed?.address, '99 New Ave, Carlton VIC 3053');
+        assert.equal(refreshed?.mobile_phone, '0499999999');
+        assert.equal(refreshed?.urn, '123456');
+        assert.equal(refreshed?.source, 'genie_xml');
+
+        // Synced into local_patient_demographics as well
+        const localDemo = getLocalPatientDemographics('cp-1');
+        assert.equal(localDemo?.address, '99 New Ave, Carlton VIC 3053');
+        assert.equal(localDemo?.mobile, '0499999999');
+        assert.equal(localDemo?.urn, '123456');
+
+        // Search
+        assert.equal(searchDirectoryPatients('Smith').length, 1);
+        assert.equal(searchDirectoryPatients('123456').length, 1);
+
+        // Doctors
+        assert.equal(upsertDirectoryDoctors([{ name: 'Dr Jane GP', email: 'gp@example.com', clinic: 'Fitzroy Clinic' }]), 1);
+        assert.equal(countDirectoryDoctors(), 1);
+        assert.equal(listDirectoryDoctors('Fitzroy')[0]?.name, 'Dr Jane GP');
+
+        // Generated forms
+        const form = insertGeneratedForm({
+            canonical_patient_id: 'cp-1',
+            directory_patient_id: refreshed?.id ?? null,
+            patient_name: 'John Smith',
+            form_type: 'endoscopy',
+            title: 'Colonoscopy (Mains, Cat 2)',
+            filename: 'John_Smith_SVHM_endoscopy.pdf',
+            relative_path: 'endoscopy/John_Smith_SVHM_endoscopy.pdf',
+            mime_type: 'application/pdf',
+            payload_json: JSON.stringify({ category: '2' }),
+        });
+        assert.ok(form);
+        assert.equal(listGeneratedForms({ canonicalPatientId: 'cp-1' }).length, 1);
+        assert.equal(getGeneratedFormById(form!.id)?.filename, 'John_Smith_SVHM_endoscopy.pdf');
     } finally {
         closeLocalDemographicsDb();
         if (prevEnv === undefined) delete process.env.LOCAL_DEMOGRAPHICS_DB_PATH;

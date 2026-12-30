@@ -46,3 +46,8 @@ next-env.d.ts
 /data/local-demographics.sqlite
 /data/local-demographics.sqlite-wal
 /data/local-demographics.sqlite-shm
+
+# Local-only generated referral forms and Python venv
+/data/generated-forms/
+/scripts/referral_forms/.venv/
+/scripts/referral_forms/__pycache__/

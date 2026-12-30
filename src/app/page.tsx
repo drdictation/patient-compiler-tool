@@ -12,6 +12,7 @@ import { EndoscopyListDialog } from '@/components/endoscopy-list-dialog';
 import { MobileHeaderActions } from '@/components/mobile-header-actions';
 import { LocalModeAction } from '@/components/local-mode-ui';
 import { HealthlinkRunButton } from '@/components/healthlink-run-button';
+import { LocalFormsNavButton } from '@/components/forms/local-forms-nav-button';
 import { getTodayRoster } from '@/app/actions';
 import { getGenieAppointments } from '@/app/actions/genie-schedule';
 import { getMelbourneDate } from '@/lib/date-time';
@@ -61,6 +62,7 @@ export default async function Dashboard() {
             <LLMCostDisplay />
           </div>
           <div className="flex items-center gap-2">
+            <LocalFormsNavButton />
             <HealthlinkRunButton />
             <Button variant="outline" size="sm" asChild title="Open HealthLink EDI Report">
               <a href="/api/healthlink/report" target="_blank" rel="noopener noreferrer" className="gap-1.5">

@@ -4,6 +4,7 @@ import { Calendar, ClipboardCheck } from 'lucide-react';
 import { TimelineEntry } from '@/components/timeline-entry';
 import { TranscriptsPanel } from '@/components/transcripts-panel';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
+import { PatientGeneratedForms } from '@/components/forms/patient-generated-forms';
 import { AiConsentBadge } from '@/components/ai-consent-badge';
 import { detectAiConsentForTimeline } from '@/lib/ai-consent';
 import { PriorNoteInput } from '@/lib/clinical-snapshot';
@@ -67,6 +68,7 @@ export function PatientContentView({
                 priorNotes={priorNotes}
                 mode="page"
             />
+            <PatientGeneratedForms patientId={patient.id} />
             {lastPlan && (
                 <section className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-4 py-3 text-sm">
                     <div className="flex items-center justify-between mb-1.5">
