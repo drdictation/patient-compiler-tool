@@ -22,6 +22,7 @@ import {
     Mail,
     Phone,
     Stethoscope,
+    History,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -477,6 +478,8 @@ export function GenieCalendarView({
                         const isOnToday = Boolean(appt.canonical_patient_id && todayPatientIds.includes(appt.canonical_patient_id));
                         const isTodayDate = selectedDate === todayMelbourne;
 
+                        const archiveMatch = !isCancelled && !appt.canonical_patient_id ? appt.genie_archive_match : null;
+
                         return (
                             <div
                                 key={appt.id}
@@ -485,6 +488,8 @@ export function GenieCalendarView({
                                         ? 'opacity-60 border-dashed border-slate-300 bg-slate-50/60'
                                         : appt.canonical_patient_id
                                         ? 'border-slate-200 hover:border-indigo-200'
+                                        : archiveMatch
+                                        ? 'border-purple-200 bg-purple-50/40'
                                         : 'border-amber-200 bg-amber-50/30'
                                 }`}
                             >
@@ -519,6 +524,16 @@ export function GenieCalendarView({
                                             {!isCancelled && !appt.canonical_patient_id && (
                                                 <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-800 bg-amber-100/70">
                                                     Unlinked
+                                                </Badge>
+                                            )}
+                                            {archiveMatch && (
+                                                <Badge
+                                                    variant="outline"
+                                                    className="text-[10px] gap-1 bg-purple-100 text-purple-800 border-purple-300"
+                                                    title={`Matched Genie XML archive: ${archiveMatch.name}${archiveMatch.dob ? ` (DOB ${archiveMatch.dob})` : ''}${archiveMatch.autoLinkable ? ' — auto-links XML archive on Create' : ''}`}
+                                                >
+                                                    <History className="h-2.5 w-2.5" />
+                                                    {archiveMatch.autoLinkable ? 'Past Patient (Genie XML)' : 'Possible Past Patient'}
                                                 </Badge>
                                             )}
                                             {appt.reason && (

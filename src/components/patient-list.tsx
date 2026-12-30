@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { PatientRowActions } from '@/components/patient-row-actions';
-import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, CalendarDays, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle, UserPlus } from 'lucide-react';
+import { Trash2, Merge, X, Search, Filter, FileText, MessageSquare, Loader2, Check, Mic, ClipboardList, Calendar, CalendarDays, Zap, Plus, Sparkles, FileScan, RefreshCw, Clock, AlertTriangle, UserPlus, History } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { useDebounce } from 'use-debounce';
 import ReactMarkdown from 'react-markdown';
@@ -794,6 +794,7 @@ export function PatientList({
             toast.success(
                 `Created & linked ${newPatient.display_name}` +
                 (res.linkedCount && res.linkedCount > 1 ? ` (${res.linkedCount} appointments)` : '') +
+                (res.linkedArchive ? ' + linked Genie XML archive' : '') +
                 (addToToday ? " and added to Today's List" : '')
             );
             router.refresh();
@@ -1341,6 +1342,16 @@ export function PatientList({
                                             {formatTimeHHMM(appt.start_time)}
                                         </span>
                                         <span className="font-semibold text-slate-900 truncate">{labelName}</span>
+                                        {appt.genie_archive_match && (
+                                            <Badge
+                                                variant="outline"
+                                                className="text-[10px] gap-1 bg-purple-100 text-purple-800 border-purple-300"
+                                                title={`Matched Genie XML archive: ${appt.genie_archive_match.name}${appt.genie_archive_match.dob ? ` (DOB ${appt.genie_archive_match.dob})` : ''}${appt.genie_archive_match.autoLinkable ? ' — auto-links XML archive on Create' : ''}`}
+                                            >
+                                                <History className="h-2.5 w-2.5" />
+                                                {appt.genie_archive_match.autoLinkable ? 'Past Patient (XML)' : 'Possible Past Patient'}
+                                            </Badge>
+                                        )}
                                         {appt.dob && <span className="text-[11px] text-slate-500">DOB: {appt.dob}</span>}
                                         {appt.referring_doctor && <span className="text-[11px] text-slate-500 hidden sm:inline">Ref: {appt.referring_doctor}</span>}
                                     </div>

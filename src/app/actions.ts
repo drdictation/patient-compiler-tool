@@ -14,6 +14,7 @@ import {
 } from '@/lib/smart-note-runner';
 import { isAuthenticated } from '@/lib/auth';
 import { appendReferral, MAX_REFERRAL_CHARS, parseReferralDob, type ImportedReferral, type ReferralIntakeMode } from '@/lib/referral-text';
+import { findAutoLinkArchiveFileId, relinkUnlinkedGenieAppointmentsForPatient } from '@/app/actions/genie-schedule';
 
 // Re-export patient name normalization helpers
 export { cleanPatientDisplayName, normalizePatientName };
@@ -22,10 +23,21 @@ export { cleanPatientDisplayName, normalizePatientName };
 
 export async function createPatient(
     displayName: string,
-    metadata?: { date_of_birth?: string | null; medicare_number?: string | null }
-): Promise<{ id: string }> {
+    metadata?: {
+        date_of_birth?: string | null;
+        medicare_number?: string | null;
+        email?: string | null;
+        referring_doctor?: string | null;
+        mobile?: string | null;
+        genie_file_id?: string | null;
+    }
+): Promise<{ id: string; linkedArchive?: boolean; linkedAppointmentsCount?: number }> {
     const cleanName = cleanPatientDisplayName(displayName);
     const normalizedName = normalizePatientName(cleanName);
+
+    const resolvedGenieFileId =
+        metadata?.genie_file_id ||
+        (await findAutoLinkArchiveFileId(cleanName, metadata?.date_of_birth));
 
     const insertPayload: {
         display_name: string;
@@ -33,18 +45,25 @@ export async function createPatient(
         identity_verified: boolean;
         date_of_birth?: string;
         medicare_number?: string;
+        email?: string;
+        referring_doctor?: string;
+        mobile?: string;
+        genie_file_id?: string;
     } = {
         display_name: cleanName,
         normalized_name: normalizedName,
         identity_verified: false
     };
 
-    if (metadata?.date_of_birth) {
-        insertPayload.date_of_birth = metadata.date_of_birth;
-    }
-    if (metadata?.medicare_number) {
-        insertPayload.medicare_number = metadata.medicare_number;
-    }
+    if (metadata?.date_of_birth) insertPayload.date_of_birth = metadata.date_of_birth;
+    if (metadata?.medicare_number) insertPayload.medicare_number = metadata.medicare_number;
+    if (metadata?.email) insertPayload.email = metadata.email;
+    if (metadata?.referring_doctor) insertPayload.referring_doctor = metadata.referring_doctor;
+    if (metadata?.mobile) insertPayload.mobile = metadata.mobile;
+    if (resolvedGenieFileId) insertPayload.genie_file_id = resolvedGenieFileId;
+
+    let patientId: string;
+    let linkedArchive = false;
 
     const { data, error } = await supabase
         .from('canonical_patient')
@@ -53,25 +72,49 @@ export async function createPatient(
         .single();
 
     if (error) {
-        // If patient with this normalized_name already exists, return their existing id
+        // If patient with this normalized_name already exists, backfill empty fields and return their existing id
         if (error.code === '23505') {
             const { data: existing } = await supabase
                 .from('canonical_patient')
-                .select('id')
+                .select('id, date_of_birth, medicare_number, email, referring_doctor, mobile, genie_file_id')
                 .eq('normalized_name', normalizedName)
                 .maybeSingle();
             if (existing?.id) {
-                invalidateDashboardCache();
-                revalidatePath('/');
-                return { id: existing.id };
+                patientId = existing.id;
+                const backfill: Record<string, string> = {};
+                if (!existing.date_of_birth && metadata?.date_of_birth) backfill.date_of_birth = metadata.date_of_birth;
+                if (!existing.medicare_number && metadata?.medicare_number) backfill.medicare_number = metadata.medicare_number;
+                if (!existing.email && metadata?.email) backfill.email = metadata.email;
+                if (!existing.referring_doctor && metadata?.referring_doctor) backfill.referring_doctor = metadata.referring_doctor;
+                if (!existing.mobile && metadata?.mobile) backfill.mobile = metadata.mobile;
+                if (!existing.genie_file_id && resolvedGenieFileId) {
+                    backfill.genie_file_id = resolvedGenieFileId;
+                    linkedArchive = true;
+                }
+                if (Object.keys(backfill).length > 0) {
+                    await supabase.from('canonical_patient').update(backfill).eq('id', patientId);
+                }
+            } else {
+                throw new Error(error.message);
             }
+        } else {
+            throw new Error(error.message);
         }
-        throw new Error(error.message);
+    } else {
+        patientId = data.id;
+        linkedArchive = Boolean(resolvedGenieFileId);
     }
 
-    revalidatePath('/');
+    const linkedAppointmentsCount = await relinkUnlinkedGenieAppointmentsForPatient(
+        patientId,
+        cleanName,
+        metadata?.date_of_birth
+    );
+
     invalidateDashboardCache();
-    return { id: data.id };
+    invalidateRosterCache();
+    revalidatePath('/');
+    return { id: patientId, linkedArchive, linkedAppointmentsCount };
 }
 
 export async function updatePatientDetails(patientId: string, updates: Partial<PatientDetails>) {
