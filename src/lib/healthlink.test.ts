@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAupdNameSearchUrl, normalizeDoctorKey } from './healthlink';
+import { buildAupdNameSearchUrl, normalizeDoctorKey } from './healthlink-shared';
 
 test('normalizeDoctorKey strips honorifics and handles Surname, First', () => {
     assert.equal(normalizeDoctorKey('Dr Robin Wong'), 'ROBIN|WONG|');

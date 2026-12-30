@@ -13,6 +13,10 @@ export interface HealthlinkEntry {
     matchType?: string;
     hitCount?: number;
     candidates: HealthlinkCandidate[];
+    doctorName?: string;
+    providerNumber?: string;
+    practiceName?: string;
+    updatedAt?: string;
 }
 
 export interface HealthlinkDirectoryPayload {

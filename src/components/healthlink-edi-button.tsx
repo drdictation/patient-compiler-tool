@@ -23,7 +23,7 @@ import {
 interface HealthlinkEdiButtonProps {
     doctorName: string;
     directory: Record<string, HealthlinkEntry>;
-    onSelectEdi: (key: string, edi: string, matchedInfo: string) => Promise<void>;
+    onSelectEdi: (key: string, edi: string, matchedInfo: string, doctorName: string) => Promise<void>;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -87,7 +87,7 @@ export function HealthlinkEdiButton({
         if (remember) {
             setSaving(true);
             try {
-                await onSelectEdi(entry?.key || key, edi, text);
+                await onSelectEdi(entry?.key || key, edi, text, doctorName);
             } catch {
                 toast.error('Failed to save selection to cache');
             } finally {
@@ -107,7 +107,7 @@ export function HealthlinkEdiButton({
         }
         setSaving(true);
         try {
-            await onSelectEdi(entry?.key || key, cleaned, `${doctorName} (manual)`);
+            await onSelectEdi(entry?.key || key, cleaned, `${doctorName} (manual)`, doctorName);
             setManualEdi('');
             setOpen(false);
         } catch {

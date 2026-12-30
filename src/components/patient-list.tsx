@@ -327,11 +327,11 @@ export function PatientList({
     }, []);
 
     const handleSelectHealthlinkEdi = useCallback(
-        async (key: string, edi: string, matchedInfo: string) => {
+        async (key: string, edi: string, matchedInfo: string, doctorName: string) => {
             const res = await fetch('/api/healthlink/select', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ key, edi, matchedInfo }),
+                body: JSON.stringify({ key, edi, matchedInfo, doctorName }),
             });
             if (!res.ok) {
                 throw new Error('Failed to save HealthLink selection');
@@ -341,6 +341,7 @@ export function PatientList({
                 [key]: {
                     ...(prev[key] || { key, candidates: [] }),
                     key,
+                    doctorName: doctorName || prev[key]?.doctorName,
                     status: 'cached',
                     edi,
                     matchedInfo,

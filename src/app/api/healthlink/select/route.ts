@@ -9,10 +9,12 @@ export async function POST(request: NextRequest) {
             key?: unknown;
             edi?: unknown;
             matchedInfo?: unknown;
+            doctorName?: unknown;
         };
         const key = typeof body.key === 'string' ? body.key.trim() : '';
         const edi = typeof body.edi === 'string' ? body.edi.trim() : '';
         const matchedInfo = typeof body.matchedInfo === 'string' ? body.matchedInfo.trim() : '';
+        const doctorName = typeof body.doctorName === 'string' ? body.doctorName.trim() : '';
 
         if (!key || !edi) {
             return NextResponse.json(
@@ -21,7 +23,7 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        await saveHealthlinkSelection(key, edi, matchedInfo);
+        await saveHealthlinkSelection(key, edi, matchedInfo, doctorName);
         return NextResponse.json({ ok: true, key, edi });
     } catch (err) {
         console.error('[api/healthlink/select] Failed to save selection:', err);
