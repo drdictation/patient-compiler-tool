@@ -53,7 +53,7 @@ ENDOSCOPY_PAGE_2_TEMPLATES = {
     },
 }
 
-SENDER_EMAIL = "drchamarabasnayake@gmail.com"
+SENDER_EMAIL = os.environ.get("REFERRAL_SENDER_EMAIL", "")
 IRON_SENDER_EMAIL = "chamara.basnayake@svha.org.au"
 PRACTICE_CC = "office@focusgastro.com.au"
 PUBLIC_IRON_RECIPIENT = "infusioncentre.AAU@svha.org.au"

@@ -31,7 +31,7 @@ test('parseGenieTime normalizes times to HH:MM:SS', () => {
 test('parseQuickReportText parses CRLF tab-delimited Genie export and leave blocks', () => {
     const sample = [
         '\uFEFFStartDate\tStartTime\tName\tFirstName\tSurname\tDOB\tReferringDoctor\tUsualGP\tMedicareNum\tEmailAddress',
-        '27/01/2027\t09:00:00\tSTOKES Brayden\tBrayden\tStokes\t2/04/2001\tDr Hany Daoud\t\t3253331461\tbraydenite@gmail.com',
+        '27/01/2027\t09:00:00\tSTOKES Brayden\tBrayden\tStokes\t2/04/2001\tDr Hany Daoud\t\t3253331461\tbrayden@example.com',
         '14/01/2027\t10:00:00\tMARCHESAN Maximilian\tMaximilian\tMarchesan\t16/09/2003\tDr Ozge Tanrikut\tDr Ozge Tanrikut\t3570113572\tmax@example.com',
         '2/01/2027\t07:20:00\tA.Prof Basnayake on leave 25 Dec 2026 - 09Jan2027\t\t\t00/00/00\t\t\t\t',
         '',
