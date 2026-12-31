@@ -4,6 +4,7 @@ import { Calendar, ClipboardCheck } from 'lucide-react';
 import { TimelineEntry } from '@/components/timeline-entry';
 import { TranscriptsPanel } from '@/components/transcripts-panel';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
+import { PreConsultPrepCard } from '@/components/pre-consult-prep-card';
 import { PatientGeneratedForms } from '@/components/forms/patient-generated-forms';
 import { AiConsentBadge } from '@/components/ai-consent-badge';
 import { detectAiConsentForTimeline } from '@/lib/ai-consent';
@@ -64,6 +65,11 @@ export function PatientContentView({
                     <AiConsentBadge result={aiConsent} dateLabel={aiConsent.encounterDate} />
                 </div>
             )}
+            <PreConsultPrepCard
+                patientId={patient.id}
+                latestEncounterId={timeline[0]?.id ?? null}
+                mode="page"
+            />
             <ClinicalSnapshotCard
                 priorNotes={priorNotes}
                 mode="page"

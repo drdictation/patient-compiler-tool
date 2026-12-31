@@ -255,12 +255,16 @@ export function ArtifactSection({
             }
             setQueuedOk(true);
             setTimeout(() => setQueuedOk(false), 3000);
-            const edi = data?.item?.gpEdi;
-            const gp = data?.item?.referringDoctor;
-            if (edi) {
-                toast.success(`Queued for Genie (${gp ? `${gp} · ` : ''}EDI: ${edi})`);
+            const filename = data?.docx?.filename as string | undefined;
+            const hasDob = Boolean(data?.docx?.hasDob);
+            if (filename) {
+                if (hasDob) {
+                    toast.success(`Exported ${filename} to Genie Import Transcribed Letters`);
+                } else {
+                    toast.warning(`Exported ${filename} — DOB missing (Genie will prompt to match patient)`);
+                }
             } else {
-                toast.warning(`Queued for Genie — no cached HealthLink EDI${gp ? ` for ${gp}` : ''}`);
+                toast.success('Queued for Genie');
             }
         } catch (err) {
             toast.error(err instanceof Error ? err.message : 'Failed to queue letter for Genie');
@@ -302,7 +306,7 @@ export function ArtifactSection({
                                         void handleQueueForGenie();
                                     });
                                 }}
-                                title="Queue letter for Genie floating bar on ASHM-TS-01"
+                                title="Export .docx to Genie Import Transcribed Letters folder"
                             >
                                 {queuedOk ? <Check className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
                                 {queueing ? 'Queueing...' : queuedOk ? 'Queued' : 'Queue for Genie'}

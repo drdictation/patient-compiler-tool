@@ -19,6 +19,7 @@ import {
     upsertLocalPatientDemographics,
     type LocalPatientDemographicPatch,
 } from '@/lib/local-demographics';
+import { triggerTomorrowPreConsultPrepBackground } from '@/lib/pre-consult-prep';
 
 const PATIENT_INDEX_PATH = path.join(process.cwd(), 'data', 'genie', 'patient-index.json');
 let cachedArchiveIndex: PatientIndexEntry[] | null = null;
@@ -200,6 +201,7 @@ export async function syncLocalGenieExportsAction(): Promise<GenieIngestSummary>
         invalidateDashboardCache();
         invalidateRosterCache();
         revalidatePath('/');
+        triggerTomorrowPreConsultPrepBackground({ sendEmail: true });
     }
     return summary;
 }

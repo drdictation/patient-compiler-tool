@@ -2,6 +2,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import { getGenieExportsDir, ingestGenieExportsDir } from '../src/lib/genie/quickreport-ingest';
+import { triggerTomorrowPreConsultPrepBackground } from '../src/lib/pre-consult-prep';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -57,6 +58,14 @@ async function runIngest(reason: string): Promise<void> {
                         `${f.minDate}..${f.maxDate}` +
                         (f.archivedTo ? ` -> ${f.archivedTo}` : '')
                     );
+                }
+            }
+            if (!isDryRun) {
+                const prep = triggerTomorrowPreConsultPrepBackground({ sendEmail: true });
+                if (prep.started) {
+                    console.log('[genie-watcher] Triggered background pre-consult prep for tomorrow.');
+                } else {
+                    console.warn(`[genie-watcher] Skipped pre-consult prep trigger: ${prep.reason}`);
                 }
             }
         }

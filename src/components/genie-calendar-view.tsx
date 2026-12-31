@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import {
     Calendar as CalendarIcon,
@@ -23,6 +23,7 @@ import {
     Phone,
     Stethoscope,
     History,
+    Brain,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -34,6 +35,8 @@ import {
     PopoverTrigger,
 } from '@/components/ui/popover';
 import { useIsLocalMode } from '@/components/local-mode-ui';
+import { PreConsultPrepCard } from '@/components/pre-consult-prep-card';
+import type { PreConsultPrepRecord } from '@/lib/pre-consult-prep';
 import { getMelbourneDate } from '@/lib/date-time';
 import { formatTimeHHMM } from '@/lib/genie/quickreport-parser';
 import {
@@ -203,6 +206,8 @@ export function GenieCalendarView({
     const [selectedDate, setSelectedDate] = useState<string>(todayMelbourne);
     const [showCancelled, setShowCancelled] = useState(false);
     const [isSyncingGenie, setIsSyncingGenie] = useState(false);
+    const [prepByPatient, setPrepByPatient] = useState<Record<string, PreConsultPrepRecord>>({});
+    const [isPreppingDay, setIsPreppingDay] = useState(false);
 
     const patientById = useMemo(() => {
         const map = new Map<string, CalendarPatientOption>();
@@ -251,6 +256,59 @@ export function GenieCalendarView({
         () => appointments.filter((a) => a.appointment_date === selectedDate && a.status !== 'active' && !a.is_non_patient_block).length,
         [appointments, selectedDate]
     );
+
+    const linkedActivePatientIdsKey = useMemo(() => {
+        const ids = Array.from(
+            new Set(
+                patientRows
+                    .filter((a) => a.status === 'active' && a.canonical_patient_id)
+                    .map((a) => a.canonical_patient_id as string)
+            )
+        ).sort();
+        return ids.join(',');
+    }, [patientRows]);
+
+    useEffect(() => {
+        if (!isLocal || !linkedActivePatientIdsKey) return;
+        let cancelled = false;
+        fetch(`/api/pre-consult-prep?patientIds=${encodeURIComponent(linkedActivePatientIdsKey)}`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (cancelled || !data?.records) return;
+                setPrepByPatient((prev) => ({ ...prev, ...(data.records as Record<string, PreConsultPrepRecord>) }));
+            })
+            .catch(() => {
+                // Non-fatal
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isLocal, linkedActivePatientIdsKey]);
+
+    const handlePrepDay = async () => {
+        setIsPreppingDay(true);
+        try {
+            const res = await fetch('/api/pre-consult-prep', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'day',
+                    date: selectedDate,
+                    sendEmail: false,
+                }),
+            });
+            const data = (await res.json()) as { ok?: boolean; reason?: string; error?: string };
+            if (!res.ok || !data.ok) {
+                toast.error(data.error || data.reason || 'Could not start batch prep');
+            } else {
+                toast.success(`Background prep started for ${selectedDate}. Refresh shortly to view ready briefs.`);
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Could not start batch prep');
+        } finally {
+            setIsPreppingDay(false);
+        }
+    };
 
     // Deduplicate identical repeated block notes (e.g. multiple "DO NOT BOOK" slots)
     const collapsedBlocks = useMemo(() => {
@@ -373,17 +431,35 @@ export function GenieCalendarView({
                         </Button>
 
                         {isLocal && (
-                            <Button
-                                type="button"
-                                size="sm"
-                                onClick={handleSyncGenie}
-                                disabled={isSyncingGenie}
-                                className="h-8 px-3 gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
-                                title="Scan ~/GenieExports for new QuickReport .txt/.csv files"
-                            >
-                                <RefreshCw className={`h-3.5 w-3.5 ${isSyncingGenie ? 'animate-spin' : ''}`} />
-                                <span>{isSyncingGenie ? 'Syncing...' : 'Sync Genie'}</span>
-                            </Button>
+                            <>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={handlePrepDay}
+                                    disabled={isPreppingDay || !linkedActivePatientIdsKey}
+                                    className="h-8 px-2.5 gap-1.5 text-xs font-medium border-violet-200 text-violet-800 hover:bg-violet-50"
+                                    title="Run background local Pre-Consult Prep for linked returning patients on this date"
+                                >
+                                    {isPreppingDay ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Brain className="h-3.5 w-3.5 text-violet-600" />
+                                    )}
+                                    <span>{isPreppingDay ? 'Starting...' : 'Prep Day'}</span>
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={handleSyncGenie}
+                                    disabled={isSyncingGenie}
+                                    className="h-8 px-3 gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                    title="Scan ~/GenieExports for new QuickReport .txt/.csv files"
+                                >
+                                    <RefreshCw className={`h-3.5 w-3.5 ${isSyncingGenie ? 'animate-spin' : ''}`} />
+                                    <span>{isSyncingGenie ? 'Syncing...' : 'Sync Genie'}</span>
+                                </Button>
+                            </>
                         )}
                     </div>
                 </div>
@@ -574,6 +650,55 @@ export function GenieCalendarView({
                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:justify-end">
                                     {appt.canonical_patient_id ? (
                                         <>
+                                            {!isCancelled && isLocal && (() => {
+                                                const cachedPrep = prepByPatient[appt.canonical_patient_id];
+                                                return (
+                                                    <Popover>
+                                                        <PopoverTrigger asChild>
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                className={`h-7 px-2 gap-1 text-[11px] font-medium ${
+                                                                    cachedPrep
+                                                                        ? 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                                                                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                                                                }`}
+                                                                title={
+                                                                    cachedPrep
+                                                                        ? `View Pre-Consult Prep (${cachedPrep.mode})`
+                                                                        : 'Open Pre-Consult Prep'
+                                                                }
+                                                            >
+                                                                <Brain className={`h-3 w-3 ${cachedPrep ? 'text-violet-600' : 'text-slate-400'}`} />
+                                                                <span>Prep</span>
+                                                                {cachedPrep?.mode === 'deep' && (
+                                                                    <span
+                                                                        className="h-1.5 w-1.5 rounded-full bg-indigo-600"
+                                                                        title="Deep Brief"
+                                                                    />
+                                                                )}
+                                                            </Button>
+                                                        </PopoverTrigger>
+                                                        <PopoverContent
+                                                            align="end"
+                                                            className="w-[480px] max-w-[92vw] max-h-[75vh] overflow-y-auto p-0"
+                                                        >
+                                                            <PreConsultPrepCard
+                                                                patientId={appt.canonical_patient_id}
+                                                                mode="popover"
+                                                                initialRecord={cachedPrep ?? null}
+                                                                onRecordUpdated={(rec) =>
+                                                                    setPrepByPatient((prev) => ({
+                                                                        ...prev,
+                                                                        [rec.patient_id]: rec,
+                                                                    }))
+                                                                }
+                                                            />
+                                                        </PopoverContent>
+                                                    </Popover>
+                                                );
+                                            })()}
                                             {!isCancelled && (
                                                 isOnToday ? (
                                                     <Badge variant="outline" className="h-7 px-2 gap-1 text-[11px] bg-indigo-50 text-indigo-700 border-indigo-200">

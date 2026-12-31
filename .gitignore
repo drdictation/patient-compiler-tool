@@ -49,5 +49,6 @@ next-env.d.ts
 
 # Local-only generated referral forms and Python venv
 /data/generated-forms/
+/data/pre-consult-prep/
 /scripts/referral_forms/.venv/
 /scripts/referral_forms/__pycache__/

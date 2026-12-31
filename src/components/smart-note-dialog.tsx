@@ -47,6 +47,7 @@ import {
     MessageSquareText,
     BookOpen,
     ClipboardCheck,
+    Brain,
 } from 'lucide-react';
 import {
     prepareSmartNoteGeneration,
@@ -73,6 +74,8 @@ import { requestScreenWakeLock, releaseScreenWakeLock } from '@/lib/audio/wake-l
 import { getSupportedAudioMimeType, getAudioFileExtension, createMediaRecorder } from '@/lib/audio/format';
 import { PatientQaWidget } from '@/components/patient-qa-widget';
 import { ClinicalSnapshotCard } from '@/components/clinical-snapshot-card';
+import { PreConsultPrepCard } from '@/components/pre-consult-prep-card';
+import { useIsLocalMode } from '@/components/local-mode-ui';
 import { copyMarkdownAsRichHtml } from '@/lib/clipboard';
 import { scanLetterRiskPhrases, hasLetterRiskPhrases } from '@/lib/generation/letter-risk-phrases';
 import { AiConsentBadge } from '@/components/ai-consent-badge';
@@ -163,6 +166,7 @@ export function SmartNoteDialog({
     const chunkTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     // Generation options
+    const isLocal = useIsLocalMode();
     const [noteType, setNoteType] = useState<NoteType>('review_consult');
     const [encounterDate, setEncounterDate] = useState(getMelbourneDate);
     const [typedNotes, setTypedNotes] = useState('');
@@ -1516,6 +1520,12 @@ export function SmartNoteDialog({
                                         <Stethoscope className="h-3.5 w-3.5" />
                                         Clinical Snapshot
                                     </TabsTrigger>
+                                    {isLocal && (
+                                        <TabsTrigger value="prep" className="text-xs px-2.5 py-1 gap-1.5">
+                                            <Brain className="h-3.5 w-3.5" />
+                                            Prep
+                                        </TabsTrigger>
+                                    )}
                                     <TabsTrigger value="prior" className="text-xs px-2.5 py-1 gap-1.5">
                                         <FileText className="h-3.5 w-3.5" />
                                         Prior Notes ({priorNotes.length})
@@ -1533,6 +1543,15 @@ export function SmartNoteDialog({
                                     mode="cockpit"
                                 />
                             </TabsContent>
+
+                            {isLocal && (
+                                <TabsContent value="prep" className="flex-1 min-h-0 mt-0 overflow-y-auto p-3 bg-slate-50/50">
+                                    <PreConsultPrepCard
+                                        patientId={patientId}
+                                        mode="cockpit"
+                                    />
+                                </TabsContent>
+                            )}
 
                             <TabsContent value="prior" className="flex-1 min-h-0 mt-0 overflow-y-auto p-4 space-y-3 bg-slate-50/50">
                                 {priorNotes.length === 0 ? (

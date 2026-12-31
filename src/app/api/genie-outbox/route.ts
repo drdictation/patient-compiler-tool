@@ -13,6 +13,7 @@ import {
     enqueueGenieLetter,
     listGenieQueue,
 } from '@/lib/genie/outgoing-queue';
+import { writeGenieTranscribedDocx } from '@/lib/genie/transcribed-docx';
 
 export const dynamic = 'force-dynamic';
 
@@ -127,6 +128,15 @@ export async function POST(request: Request) {
             ? `${typeLabel} (${encounterDate})`
             : typeLabel;
 
+        const docx = await writeGenieTranscribedDocx({
+            patientName,
+            firstName: dirPatient?.firstname?.trim() || null,
+            surname: dirPatient?.surname?.trim() || null,
+            dob,
+            letterDate: encounterDate,
+            markdown,
+        });
+
         const item = await enqueueGenieLetter({
             patientId,
             patientName,
@@ -145,7 +155,15 @@ export async function POST(request: Request) {
             plain,
         });
 
-        return NextResponse.json({ ok: true, item });
+        return NextResponse.json({
+            ok: true,
+            item,
+            docx: {
+                filename: docx.filename,
+                outputPath: docx.outputPath,
+                hasDob: docx.hasDob,
+            },
+        });
     } catch (err) {
         console.error('[api/genie-outbox] POST failed:', err);
         return NextResponse.json({ error: 'Failed to queue letter for Genie' }, { status: 500 });
