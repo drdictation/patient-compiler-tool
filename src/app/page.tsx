@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getAllPatientDirectory, getRecordCountEstimate } from '@/lib/data';
 import { SyncButton } from '@/components/sync-button';
 import { Button } from '@/components/ui/button';
-import { Users, Search, Inbox, ExternalLink } from 'lucide-react';
+import { Users, Search, Inbox, ExternalLink, Brain } from 'lucide-react';
 import { PatientList } from '@/components/patient-list';
 import { AddPatientDialog } from '@/components/add-patient-dialog';
 import { LLMCostDisplay } from '@/components/llm-cost-display';
@@ -69,6 +69,12 @@ export default async function Dashboard() {
                 <ExternalLink className="h-3.5 w-3.5" />
                 HealthLink
               </a>
+            </Button>
+            <Button variant="outline" size="sm" asChild title="Pre-Consult Briefs Reader">
+              <Link href="/prep" className="gap-1.5 border-violet-200 text-violet-800 hover:bg-violet-50">
+                <Brain className="h-3.5 w-3.5 text-violet-600" />
+                Briefs
+              </Link>
             </Button>
             <EndoscopyListDialog patients={allDirectoryPatients} />
             <AddPatientDialog />

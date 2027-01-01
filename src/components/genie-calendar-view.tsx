@@ -29,6 +29,8 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import {
     Popover,
     PopoverContent,
@@ -36,7 +38,7 @@ import {
 } from '@/components/ui/popover';
 import { useIsLocalMode } from '@/components/local-mode-ui';
 import { PreConsultPrepCard } from '@/components/pre-consult-prep-card';
-import type { PreConsultPrepRecord } from '@/lib/pre-consult-prep';
+import type { PreConsultBatchStatus, PreConsultPrepRecord } from '@/lib/pre-consult-prep-types';
 import { getMelbourneDate } from '@/lib/date-time';
 import { formatTimeHHMM } from '@/lib/genie/quickreport-parser';
 import {
@@ -208,6 +210,14 @@ export function GenieCalendarView({
     const [isSyncingGenie, setIsSyncingGenie] = useState(false);
     const [prepByPatient, setPrepByPatient] = useState<Record<string, PreConsultPrepRecord>>({});
     const [isPreppingDay, setIsPreppingDay] = useState(false);
+    const [selectedMap, setSelectedMap] = useState<
+        Record<string, { patientId: string; name: string; date: string; time: string }>
+    >({});
+    const [bulkDeep, setBulkDeep] = useState(false);
+    const [bulkSendEmail, setBulkSendEmail] = useState(true);
+    const [isStartingBulk, setIsStartingBulk] = useState(false);
+    const [batchStatus, setBatchStatus] = useState<PreConsultBatchStatus | null>(null);
+    const [pollActive, setPollActive] = useState(false);
 
     const patientById = useMemo(() => {
         const map = new Map<string, CalendarPatientOption>();
@@ -269,7 +279,7 @@ export function GenieCalendarView({
     }, [patientRows]);
 
     useEffect(() => {
-        if (!isLocal || !linkedActivePatientIdsKey) return;
+        if (!linkedActivePatientIdsKey) return;
         let cancelled = false;
         fetch(`/api/pre-consult-prep?patientIds=${encodeURIComponent(linkedActivePatientIdsKey)}`)
             .then((res) => (res.ok ? res.json() : null))
@@ -283,7 +293,164 @@ export function GenieCalendarView({
         return () => {
             cancelled = true;
         };
-    }, [isLocal, linkedActivePatientIdsKey]);
+    }, [linkedActivePatientIdsKey]);
+
+    // Check once on mount in local mode whether a batch run is already active
+    useEffect(() => {
+        if (!isLocal) return;
+        let cancelled = false;
+        fetch('/api/pre-consult-prep?status=1')
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (cancelled || !data?.status) return;
+                const st = data.status as PreConsultBatchStatus;
+                if (st.running) {
+                    setBatchStatus(st);
+                    setPollActive(true);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [isLocal]);
+
+    // Poll batch status every 4s while running and light up newly completed rows live
+    useEffect(() => {
+        if (!isLocal || !pollActive) return;
+        let cancelled = false;
+        let prevCompletedCount = batchStatus?.completed_patient_ids?.length ?? 0;
+
+        const tick = async () => {
+            try {
+                const res = await fetch('/api/pre-consult-prep?status=1');
+                if (!res.ok || cancelled) return;
+                const data = (await res.json()) as { status?: PreConsultBatchStatus | null };
+                const st = data.status ?? null;
+                if (!st || cancelled) return;
+                setBatchStatus(st);
+
+                const completedIds = st.completed_patient_ids || [];
+                if (completedIds.length > prevCompletedCount || !st.running) {
+                    prevCompletedCount = completedIds.length;
+                    if (completedIds.length > 0) {
+                        const recRes = await fetch(
+                            `/api/pre-consult-prep?patientIds=${encodeURIComponent(completedIds.join(','))}`
+                        );
+                        if (recRes.ok && !cancelled) {
+                            const recData = (await recRes.json()) as {
+                                records?: Record<string, PreConsultPrepRecord>;
+                            };
+                            if (recData.records) {
+                                setPrepByPatient((prev) => ({ ...prev, ...recData.records }));
+                            }
+                        }
+                    }
+                }
+
+                if (!st.running) {
+                    setPollActive(false);
+                    if (st.error) {
+                        toast.error(`Bulk prep stopped: ${st.error}`);
+                    } else {
+                        toast.success(
+                            `Bulk prep finished: ${st.completed}/${st.total} ready` +
+                                (st.skipped_new > 0 ? ` (${st.skipped_new} new skipped)` : '') +
+                                (st.failed > 0 ? ` (${st.failed} failed)` : '')
+                        );
+                    }
+                }
+            } catch {
+                // Keep polling silently
+            }
+        };
+
+        void tick();
+        const interval = setInterval(() => {
+            void tick();
+        }, 4000);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+        };
+    }, [isLocal, pollActive]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const toggleSelectPatient = (appt: GenieAppointment, displayName: string, checked: boolean) => {
+        if (!appt.canonical_patient_id) return;
+        const pid = appt.canonical_patient_id;
+        setSelectedMap((prev) => {
+            if (!checked) {
+                const next = { ...prev };
+                delete next[pid];
+                return next;
+            }
+            return {
+                ...prev,
+                [pid]: {
+                    patientId: pid,
+                    name: displayName,
+                    date: appt.appointment_date,
+                    time: formatTimeHHMM(appt.start_time),
+                },
+            };
+        });
+    };
+
+    const handleSelectAllOnDay = () => {
+        setSelectedMap((prev) => {
+            const next = { ...prev };
+            for (const appt of patientRows) {
+                if (appt.status !== 'active' || !appt.canonical_patient_id) continue;
+                const linkedPatient = patientById.get(appt.canonical_patient_id);
+                const name =
+                    linkedPatient?.display_name ||
+                    [appt.first_name, appt.surname].filter(Boolean).join(' ').trim() ||
+                    appt.raw_name;
+                next[appt.canonical_patient_id] = {
+                    patientId: appt.canonical_patient_id,
+                    name,
+                    date: appt.appointment_date,
+                    time: formatTimeHHMM(appt.start_time),
+                };
+            }
+            return next;
+        });
+    };
+
+    const selectedEntries = useMemo(() => Object.values(selectedMap), [selectedMap]);
+
+    const handleRunBulkPrep = async () => {
+        if (selectedEntries.length === 0) return;
+        setIsStartingBulk(true);
+        try {
+            const res = await fetch('/api/pre-consult-prep', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'bulk',
+                    patientIds: selectedEntries.map((e) => e.patientId),
+                    deep: bulkDeep,
+                    sendEmail: bulkSendEmail,
+                    label: `Selected Patients (${selectedEntries.length})`,
+                }),
+            });
+            const data = (await res.json()) as { ok?: boolean; reason?: string; error?: string };
+            if (!res.ok || !data.ok) {
+                toast.error(data.error || data.reason || 'Could not start bulk prep');
+            } else {
+                toast.success(
+                    `Started ${bulkDeep ? 'Deep' : 'Standard'} bulk prep for ${selectedEntries.length} patient(s)` +
+                        (bulkSendEmail ? ' — will email digest when done.' : '.')
+                );
+                setSelectedMap({});
+                setPollActive(true);
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Could not start bulk prep');
+        } finally {
+            setIsStartingBulk(false);
+        }
+    };
 
     const handlePrepDay = async () => {
         setIsPreppingDay(true);
@@ -301,7 +468,8 @@ export function GenieCalendarView({
             if (!res.ok || !data.ok) {
                 toast.error(data.error || data.reason || 'Could not start batch prep');
             } else {
-                toast.success(`Background prep started for ${selectedDate}. Refresh shortly to view ready briefs.`);
+                toast.success(`Background prep started for ${selectedDate}.`);
+                setPollActive(true);
             }
         } catch (err) {
             toast.error(err instanceof Error ? err.message : 'Could not start batch prep');
@@ -417,7 +585,21 @@ export function GenieCalendarView({
                         </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            asChild
+                            className="h-8 px-2.5 gap-1.5 text-xs font-medium border-violet-200 text-violet-800 hover:bg-violet-50"
+                            title="Open mobile-friendly Pre-Consult Briefs reader"
+                        >
+                            <Link href="/prep">
+                                <Brain className="h-3.5 w-3.5 text-violet-600" />
+                                <span>Briefs</span>
+                            </Link>
+                        </Button>
+
                         <Button
                             type="button"
                             size="sm"
@@ -519,6 +701,101 @@ export function GenieCalendarView({
                 </div>
             )}
 
+            {/* --- LIVE BULK PREP PROGRESS BANNER --- */}
+            {isLocal && batchStatus?.running && (
+                <div className="rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-950">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <Loader2 className="h-4 w-4 text-violet-600 animate-spin shrink-0" />
+                        <span className="font-semibold">
+                            Prepping {Math.min(batchStatus.completed + batchStatus.skipped_new + batchStatus.failed + 1, batchStatus.total)}/{batchStatus.total}
+                        </span>
+                        {batchStatus.current_patient_name && (
+                            <span className="truncate text-violet-800">— {batchStatus.current_patient_name}</span>
+                        )}
+                        <Badge variant="outline" className="text-[10px] border-violet-300 bg-white text-violet-700">
+                            {batchStatus.mode === 'deep' ? 'Deep' : 'Standard'}
+                        </Badge>
+                    </div>
+                    <span className="text-[11px] text-violet-700 font-medium">
+                        {batchStatus.completed} ready{batchStatus.skipped_new > 0 ? ` · ${batchStatus.skipped_new} new skipped` : ''}
+                    </span>
+                </div>
+            )}
+
+            {/* --- STICKY CROSS-DATE BULK PREP BAR --- */}
+            {isLocal && selectedEntries.length > 0 && (
+                <div className="sticky top-2 z-20 rounded-xl border border-violet-300 bg-white/95 backdrop-blur-xs shadow-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <Badge className="bg-violet-600 hover:bg-violet-600 text-white text-xs">
+                            {selectedEntries.length} selected
+                        </Badge>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={handleSelectAllOnDay}
+                            className="h-7 px-2 text-xs text-violet-800 hover:bg-violet-50"
+                        >
+                            + Select all on day
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setSelectedMap({})}
+                            className="h-7 px-2 text-xs text-slate-600 hover:bg-slate-100"
+                        >
+                            Clear
+                        </Button>
+                    </div>
+
+                    <div className="flex items-center gap-3 flex-wrap">
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                            <button
+                                type="button"
+                                onClick={() => setBulkDeep(false)}
+                                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                                    !bulkDeep ? 'bg-white text-violet-800 shadow-2xs' : 'text-slate-600'
+                                }`}
+                                title="gemma-4-26b-a4b-qat (~35s/patient, reasoning off)"
+                            >
+                                Standard
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setBulkDeep(true)}
+                                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                                    bulkDeep ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600'
+                                }`}
+                                title="swift-1.5-qwen3.8-27b-splash (~3-4m/patient, reasoning on)"
+                            >
+                                Deep
+                            </button>
+                        </div>
+
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                            <Switch checked={bulkSendEmail} onCheckedChange={setBulkSendEmail} />
+                            <span>Email digest</span>
+                        </label>
+
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled={isStartingBulk}
+                            onClick={handleRunBulkPrep}
+                            className="h-8 px-3 gap-1.5 text-xs font-semibold bg-violet-600 hover:bg-violet-700 text-white"
+                        >
+                            {isStartingBulk ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                                <Brain className="h-3.5 w-3.5" />
+                            )}
+                            <span>Run Bulk Prep ({selectedEntries.length})</span>
+                        </Button>
+                    </div>
+                </div>
+            )}
+
             {/* --- APPOINTMENT LIST --- */}
             {patientRows.length === 0 ? (
                 <div className="py-12 px-6 text-center border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50 space-y-2">
@@ -534,11 +811,22 @@ export function GenieCalendarView({
                 </div>
             ) : (
                 <div className="space-y-2">
-                    <div className="flex items-center justify-between px-1">
+                    <div className="flex items-center justify-between px-1 gap-2">
                         <span className="text-xs font-medium text-slate-500">
                             {activePatientCount} patient appointment{activePatientCount !== 1 ? 's' : ''}
                             {selectedDate === todayMelbourne ? ' today' : ''}
                         </span>
+                        {isLocal && linkedActivePatientIdsKey && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={handleSelectAllOnDay}
+                                className="h-6 px-2 text-[11px] text-violet-700 hover:bg-violet-50"
+                            >
+                                Select all linked on day
+                            </Button>
+                        )}
                     </div>
 
                     {patientRows.map((appt) => {
@@ -570,6 +858,17 @@ export function GenieCalendarView({
                                 }`}
                             >
                                 <div className="flex items-start gap-3 min-w-0">
+                                    {isLocal && !isCancelled && appt.canonical_patient_id && (
+                                        <div className="pt-1.5 shrink-0">
+                                            <Checkbox
+                                                checked={Boolean(selectedMap[appt.canonical_patient_id])}
+                                                onCheckedChange={(checked) =>
+                                                    toggleSelectPatient(appt, displayName, Boolean(checked))
+                                                }
+                                                aria-label={`Select ${displayName} for bulk prep`}
+                                            />
+                                        </div>
+                                    )}
                                     <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono text-xs font-semibold shrink-0 mt-0.5">
                                         <Clock className="h-3 w-3 text-slate-400" />
                                         <span>{formatTimeHHMM(appt.start_time)}</span>
@@ -650,7 +949,7 @@ export function GenieCalendarView({
                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:justify-end">
                                     {appt.canonical_patient_id ? (
                                         <>
-                                            {!isCancelled && isLocal && (() => {
+                                            {!isCancelled && (isLocal || Boolean(prepByPatient[appt.canonical_patient_id])) && (() => {
                                                 const cachedPrep = prepByPatient[appt.canonical_patient_id];
                                                 return (
                                                     <Popover>

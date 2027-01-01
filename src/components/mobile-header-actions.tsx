@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { MoreVertical, Inbox, Search, Plus, Calendar, CheckSquare, RefreshCw } from 'lucide-react';
+import { MoreVertical, Inbox, Search, Plus, Calendar, CheckSquare, RefreshCw, Brain } from 'lucide-react';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -28,6 +28,11 @@ export function MobileHeaderActions({ patients }: MobileHeaderActionsProps) {
     return (
         <div className="flex items-center gap-1.5 md:hidden">
             {/* Direct quick-access actions */}
+            <Link href="/prep">
+                <Button variant="ghost" size="icon" className="h-9 w-9 text-violet-700" title="Pre-Consult Briefs">
+                    <Brain className="h-4 w-4" />
+                </Button>
+            </Link>
             <Link href="/inbox">
                 <Button variant="ghost" size="icon" className="h-9 w-9 text-slate-700" title="Inbox">
                     <Inbox className="h-4 w-4" />

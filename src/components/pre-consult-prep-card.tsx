@@ -18,7 +18,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useIsLocalMode } from '@/components/local-mode-ui';
-import type { PreConsultPrepRecord } from '@/lib/pre-consult-prep';
+import type { PreConsultPrepRecord } from '@/lib/pre-consult-prep-types';
 
 interface PreConsultPrepCardProps {
     patientId: string;
@@ -64,7 +64,7 @@ export function PreConsultPrepCard({
             }
             return;
         }
-        if (!isLocal || !patientId) return;
+        if (!patientId) return;
 
         let cancelled = false;
         setIsLoading(true);
@@ -88,7 +88,7 @@ export function PreConsultPrepCard({
         return () => {
             cancelled = true;
         };
-    }, [isLocal, patientId, initialRecord, mode]);
+    }, [patientId, initialRecord, mode]);
 
     const handleRunPrep = useCallback(
         async (deep: boolean) => {
@@ -116,8 +116,14 @@ export function PreConsultPrepCard({
                     return;
                 }
                 if (!data.record) {
+                    const lastLine = (data.output || '')
+                        .split(/\r?\n/)
+                        .map((l) => l.replace(/^\[pre-consult-prep\]\s*/, '').trim())
+                        .filter(Boolean)
+                        .pop();
                     toast.info(
-                        'LM Studio / LM Link peer offline or no prior consults — prep skipped.'
+                        lastLine ||
+                            'LM Studio / LM Link peer offline or no prior consults — prep skipped.'
                     );
                     return;
                 }
@@ -136,7 +142,8 @@ export function PreConsultPrepCard({
         [patientId, onRecordUpdated]
     );
 
-    if (!isLocal) return null;
+    // Hide empty card on remote/mobile devices where local generation isn't available
+    if (!isLocal && !record && !isLoading) return null;
 
     const isStale = Boolean(
         record && latestEncounterId && record.latest_encounter_id !== latestEncounterId
@@ -150,8 +157,8 @@ export function PreConsultPrepCard({
             ? 'rounded-xl border border-violet-200/80 bg-white shadow-2xs overflow-hidden'
             : 'rounded-xl border border-violet-200/80 bg-white shadow-xs overflow-hidden print:hidden';
 
-    // Compact banner when no cached prep exists yet on Patient page
-    if (mode === 'page' && !record && !isLoading) {
+    // Compact banner when no cached prep exists yet on Patient page (Local Mac only)
+    if (mode === 'page' && !record && !isLoading && isLocal) {
         return (
             <div className="rounded-xl border border-dashed border-violet-200 bg-violet-50/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 print:hidden">
                 <div className="flex items-center gap-2 min-w-0">
@@ -240,38 +247,42 @@ export function PreConsultPrepCard({
                 </div>
 
                 <div className="flex items-center gap-1">
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void handleRunPrep(false)}
-                        className="h-7 px-2 text-[11px] gap-1 border-violet-200 bg-white text-violet-800 hover:bg-violet-50"
-                        title="Refresh using google/gemma-4-26b-a4b-qat"
-                    >
-                        {runningMode === 'standard' ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                            <RefreshCw className="h-3 w-3" />
-                        )}
-                        <span>{record ? 'Refresh' : 'Generate'}</span>
-                    </Button>
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={isBusy}
-                        onClick={() => void handleRunPrep(true)}
-                        className="h-7 px-2 text-[11px] gap-1 text-slate-600 hover:text-indigo-800 hover:bg-indigo-50"
-                        title="Run deep brief via swift-1.5-qwen3.8-27b-splash (~4 min)"
-                    >
-                        {runningMode === 'deep' ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                            <Layers className="h-3 w-3" />
-                        )}
-                        <span>Deep Brief</span>
-                    </Button>
+                    {isLocal && (
+                        <>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => void handleRunPrep(false)}
+                                className="h-7 px-2 text-[11px] gap-1 border-violet-200 bg-white text-violet-800 hover:bg-violet-50"
+                                title="Refresh using google/gemma-4-26b-a4b-qat (~35s)"
+                            >
+                                {runningMode === 'standard' ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                    <RefreshCw className="h-3 w-3" />
+                                )}
+                                <span>{record ? 'Refresh' : 'Generate'}</span>
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={isBusy}
+                                onClick={() => void handleRunPrep(true)}
+                                className="h-7 px-2 text-[11px] gap-1 text-slate-600 hover:text-indigo-800 hover:bg-indigo-50"
+                                title="Run deep brief via swift-1.5-qwen3.8-27b-splash (reasoning ON, ~3-4 min)"
+                            >
+                                {runningMode === 'deep' ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                    <Layers className="h-3 w-3" />
+                                )}
+                                <span>Deep Brief</span>
+                            </Button>
+                        </>
+                    )}
                     {mode === 'page' && (
                         <Button
                             type="button"
